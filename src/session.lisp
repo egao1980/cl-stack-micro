@@ -26,12 +26,20 @@
    (last-system :initform nil :accessor session-last-system)
    (last-history :initform '() :accessor session-last-history)
    (last-timeout :initform +default-timeout+ :accessor session-last-timeout)
+   (last-thinking :initform '() :accessor session-last-thinking
+                  :documentation "*THINKING* entries: (id :provider p :model m :item part-state).")
+   (think-counter :initform 0 :accessor session-think-counter
+                  :documentation "Highest ;;@think id handed out in this process.")
+   (dropped :initform 0 :accessor session-dropped
+            :documentation "Replayed thinking blocks the API dropped on the last call.")
+   (dropped-noted :initform 0 :accessor session-dropped-noted
+                  :documentation "Drop count the last harness note reported.")
    (notes :initform '() :accessor session-notes
           :documentation "Notes for the next output record, newest first.")
    ;; live output
    (lock :initform (bt:make-lock "micro session") :reader session-lock)
    (capture :initform nil :accessor session-capture
-            :documentation "String stream collecting printed output during an evaluation.")
+     :documentation "String stream collecting printed output during an evaluation.")
    (inputs :initform '() :accessor session-inputs
            :documentation "Answers the user gave to (read-line) during an evaluation, newest first.")
    (evaluating :initform nil :accessor session-evaluating)

@@ -2,7 +2,7 @@
 
 A micro agent harness where the model talks to a live Common Lisp image and nothing else.
 
-**Status: alpha, 0.1.1.** The loop, the debugger, the terminal front end and saving the image work and have tests. It runs on SBCL only. Claude does most of the typing here, I steer.
+**Status: alpha, 0.2.0.** The loop, the debugger, the terminal front end and saving the image work and have tests. It runs on SBCL only. Claude does most of the typing here, I steer.
 
 I wanted to see how small a harness can get when the language already has a REPL, a debugger with restarts, and images you can save. Other small harnesses return an error as traceback text after the stack is gone. A Lisp image stops with the stack still live, so the model can fix the function and carry on from where it broke.
 
@@ -17,7 +17,7 @@ I wanted to see how small a harness can get when the language already has a REPL
 ## The loop
 
 1. The harness reads `*system*` and `*history*` from the image and sends them to the model.
-2. The model's whole reply is Lisp forms. No prose, no tool calls. Its thinking is written as `;;` comments above the forms.
+2. The model's whole reply is Lisp forms. No prose, no tool calls. The provider's thinking is put above the forms as a `;;@think n` block (see [Thinking](#thinking)).
 3. The forms are evaluated at top level in package `WORK`, over Slynk through [repl-protocol](https://github.com/egao1980/repl-protocol).
 4. The harness appends a `code` record and an `output` record to `*history*`.
 5. An empty reply (no forms) ends the turn. The harness waits for the next prompt.
@@ -31,6 +31,7 @@ All of it is plain data the model can change with ordinary code. The image start
 | `*system*` | The system prompt, a string. `+system+` keeps the shipped text. |
 | `*history*` | A list of `(kind . string)` records, in time order. |
 | `*timeout*` | Seconds one reply may run before it is interrupted. |
+| `*thinking*` | The provider's reasoning items by id, sent back on later turns. See [Thinking](#thinking). |
 
 | Record | What | Sent to the model as |
 |--------|------|----------------------|
@@ -98,7 +99,7 @@ The session is the image, so a saved core is the whole session: history, prompt,
 - SBCL will not save with other threads running, and Slynk has threads. So the image's main thread stops Slynk, ends the other threads and calls `save-lisp-and-die`. The harness then starts the new core and reconnects. Each save is a full core, about 45 MB.
 - `--resume DIR` starts from the core in DIR.
 - Not on Windows yet: there the main thread cannot be interrupted out of its stdin read, so `--save` reports that and goes on without saving.
-- The text log is there either way: every record is appended to `session.lisp` in the session directory, input and output as comments, code as code. Thinking goes there too, as `;;` lines.
+- The text log is there either way: every record is appended to `session.lisp` in the session directory, input and output as comments, code as code. Thinking goes there too, as `;;@think` blocks.
 
 ## Running it
 
@@ -121,6 +122,7 @@ The model comes from the environment:
 | `MICRO_BASE_URL`, `MICRO_API_KEY`, `MICRO_MODEL` | Any OpenAI-compatible server instead. Takes precedence over the Claude key. |
 | `MICRO_MODE` | For that server: `thinking` (default; temperature 1.0, top_p 0.95, top_k 20) or `instruct` (temperature 0.7, top_p 0.8, presence_penalty 1.5, thinking off). |
 | `MICRO_MAX_TOKENS` | Reply cap, default 16000. |
+| `MICRO_THINKING_REPLAY` | `on` (default), `off`, or `text` (OpenAI-compatible server only: reasoning as `;;` lines in the text). |
 
 A run, headless, with Claude Opus 5.5:
 
@@ -174,7 +176,24 @@ Each part has its own marker, so it reads without colour too. With colour (a ter
 
 The styles are one table, `micro::*styles*`, in `src/display.lisp`. Headless stdout stays plain: it is the result.
 
-Thinking is shown and logged but kept out of `*history*`. When I replayed it to Claude as assistant text, the next call came back as a refusal.
+Thinking is shown dim, tag lines included.
+
+## Thinking
+
+The model's reasoning stays in the session and goes back to it on later turns.
+
+- A `code` record opens with one block per reasoning item: a tag line `;;@think 3`, the readable summary as `;;` lines, a blank line, then the code. Ids are unique in a session.
+- The provider's own item sits in `*thinking*` under the same id: `(3 :provider "anthropic" :model "claude-opus-5-5" :item (:type :thinking :text "…" :signature "…"))`. It is opaque: Claude's real reasoning is encrypted in the signature, and the block only works when sent back unchanged. It is saved with the image (`--save`).
+- Each request is rebuilt from `*history*` and `*thinking*`:
+  - Claude: the stored blocks go before the code text, and the tagged lines are left out of the text. Plain `;` comments stay. A tag with no stored item, or an item from another provider or model, sends the code without thinking.
+  - An OpenAI-compatible server: the stored reasoning goes in the assistant message's `reasoning_content`, without the tagged lines. `MICRO_THINKING_REPLAY=text` sends the tagged lines as part of the text instead, for a server that ignores `reasoning_content`.
+  - `MICRO_THINKING_REPLAY=off`: no reasoning goes back, and the tagged lines are left out.
+- `*thinking*` is checked like `*history*`: a bad shape is put back to the last good value, with a note.
+- Claude never gets a tagged block as text, in any record: a `*history*` value the model printed loses its blocks too. Words about its reasoning in a user turn (a summary, a note about dropped thinking, even a system prompt line explaining the tags) got calls refused as `reasoning_extraction` in testing, so the prompt only says that editing earlier records costs context. Printing `*thinking*` itself still shows the summaries; avoid it on Claude.
+
+What editing history costs, on Claude: a thinking block is bound to everything before it, `system` and every earlier message, byte for byte. Appending is free. Editing or deleting an earlier record, or changing `*system*`, makes the API drop every stored block after the change. Deleting `*thinking*` entries is fine when it is the oldest ones first, the newest ones, or all of them; one in the middle drops the ones after it. Micro asks for `drop_block` (beta `thinking-binding-controls-2026-08-01`), so a drop is never an error: you get one harness note and your meter shows `thinking dropped N`. Neither goes into `*history*`. Trimming `*history*` to save context is still allowed; the model just loses its older reasoning.
+
+Why: in 0.1 the thinking was shown and logged but kept out of `*history*`, because replaying Claude's summaries as plain assistant text got the next call refused (`reasoning_extraction`). The signed blocks avoid that. A refusal is now its own error, with its category.
 
 ## From Lisp
 

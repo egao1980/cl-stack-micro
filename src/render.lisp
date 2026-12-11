@@ -71,8 +71,8 @@ request machinery: the user's frames end where these start."
         ((< n 1000000) (format nil "~dk" (round n 1000)))
         (t (format nil "~,1fM" (/ n 1000000.0)))))
 
-(defun meter-line (&key usage window cost seconds heap depth)
-  "meter: ctx 12k/200k · cached 91% · $0.04 · 41s · heap 180M · debugger 1"
+(defun meter-line (&key usage window cost seconds heap depth dropped)
+  "meter: ctx 12k/200k · cached 91% · $0.04 · 41s · heap 180M · debugger 1 · thinking dropped 2"
   (let ((parts '()))
     (when usage
       (let* ((prompt (llm:llm-usage-prompt-tokens usage))
@@ -84,4 +84,5 @@ request machinery: the user's frames end where these start."
     (when seconds (push (format nil "~ds" (round seconds)) parts))
     (when heap (push (format nil "heap ~dM" (round heap (* 1024 1024))) parts))
     (when (and depth (plusp depth)) (push (format nil "debugger ~d" depth) parts))
+    (when (and dropped (plusp dropped)) (push (format nil "thinking dropped ~d" dropped) parts))
     (format nil "meter: ~{~a~^ · ~}" (reverse parts))))

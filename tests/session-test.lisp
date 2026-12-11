@@ -67,10 +67,11 @@
   (with-test-session (s (list (list (format nil "```lisp~%(+ 2 3)~%```") :thinking "sum it")) :model m)
     (micro:run-prompt s "go")
     (let ((code (micro:record-value (second (micro:image-history s)))))
-      (ok (equal code "(+ 2 3)") "thinking stays out of *history*"))
+      (ok (equal code (format nil ";;@think 1~%;; sum it~%~%(+ 2 3)"))
+          "thinking is a tagged block in the code record"))
     (ok (has (last-output s) "=> 5"))
     (ok (notany (lambda (text) (has text "sum it")) (call-texts m 1))
-        "the next call does not replay the thinking")
+        "the next call does not send the summary as text")
     (ok (has (uiop:read-file-string (micro:session-log-path s)) ";; sum it")
         "the log keeps it")))
 

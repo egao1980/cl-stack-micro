@@ -1,5 +1,5 @@
 (defsystem "cl-stack-micro"
-  :version "0.1.1"
+  :version "0.2.0"
   :description "Micro agent harness on a live Lisp image: the model's whole reply is Lisp, evaluated over Slynk, with the debugger, history and system prompt as plain image state"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -7,9 +7,9 @@
                (:version "repl-backend-slynk" "0.3.0")
                (:version "process-protocol" "0.5.1")
                (:version "process-backend-uiop" "0.3.5")
-               (:version "llm-protocol" "0.11.1")
+               (:version "llm-protocol" "0.12.0")
                (:version "llm-protocol-openai" "0.10.0")
-               (:version "llm-protocol-anthropic" "0.7.1")
+               (:version "llm-protocol-anthropic" "0.8.0")
                (:version "http-protocol" "0.5.0")
                (:version "http-backend-async" "0.5.2")
                (:version "event-protocol" "0.4.0")
@@ -32,6 +32,7 @@
                (:file "session")
                (:file "image")
                (:file "model")
+               (:file "thinking")
                (:file "render")
                (:file "display")
                (:file "save")
@@ -46,7 +47,8 @@
   :serial t
   :components ((:file "package")
                (:file "unit-test")
-               (:file "session-test"))
+               (:file "session-test")
+               (:file "thinking-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))

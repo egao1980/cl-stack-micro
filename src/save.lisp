@@ -70,7 +70,8 @@ SAVE-LISP-AND-DIE; the harness waits for the process to exit."
 
 (defun resume-session (session)
   "Start the core saved in SESSION's directory and reconnect. The core keeps
-WORK, *history*, *system* and every definition, so there is no bootstrap."
+WORK, *history*, *system*, *thinking* and every definition, so there is no
+bootstrap."
   (let* ((dir (session-directory session))
          (core (merge-pathnames "image.core" dir))
          (runtime-file (merge-pathnames "runtime" dir)))
@@ -80,6 +81,7 @@ WORK, *history*, *system* and every definition, so there is no bootstrap."
       (connect-image session (spawn-image session :command (list runtime "--core" (uiop:native-namestring core))))
       (setf (session-last-system session) (session-system-prompt session)
             (session-last-history session) '()
+            (session-last-thinking session) '()
             (session-last-timeout session) +default-timeout+)
       (read-state session)
       session)))
