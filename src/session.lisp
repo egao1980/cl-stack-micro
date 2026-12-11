@@ -96,3 +96,12 @@ KIND is :INPUT, :CODE, :OUTPUT or :NOTE.")
         (:code (write-line (record-value record) out))
         (:output (write-string (comment-lines (record-value record) :prefix ";; ") out)))
       (terpri out))))
+
+(defun log-comment (session text)
+  "Write TEXT (already ; lines) to the session log, outside *HISTORY*."
+  (let ((path (session-log-path session)))
+    (ensure-directories-exist path)
+    (with-open-file (out path :direction :output :if-exists :append
+                              :if-does-not-exist :create :external-format :utf-8)
+      (write-string text out)
+      (fresh-line out))))

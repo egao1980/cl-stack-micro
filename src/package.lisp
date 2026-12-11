@@ -60,4 +60,6 @@
    ;; front end
    #:main
    #:run-headless
-   #:run-interactive))
+   #:run-interactive
+   #:model-reply-error
+   #:model-reply-error-finish))

@@ -64,11 +64,42 @@
       (ok (has (last-output s) "=> 7")))))
 
 (deftest thinking-and-fence
-  (with-test-session (s (list (list (format nil "```lisp~%(+ 2 3)~%```") :thinking "sum it")))
+  (with-test-session (s (list (list (format nil "```lisp~%(+ 2 3)~%```") :thinking "sum it")) :model m)
     (micro:run-prompt s "go")
     (let ((code (micro:record-value (second (micro:image-history s)))))
-      (ok (equal code (format nil ";; sum it~%(+ 2 3)"))))
-    (ok (has (last-output s) "=> 5"))))
+      (ok (equal code "(+ 2 3)") "thinking stays out of *history*"))
+    (ok (has (last-output s) "=> 5"))
+    (ok (notany (lambda (text) (has text "sum it")) (call-texts m 1))
+        "the next call does not replay the thinking")
+    (ok (has (uiop:read-file-string (micro:session-log-path s)) ";; sum it")
+        "the log keeps it")))
+
+(deftest thinking-only-reply
+  (let ((shown '()))
+    (with-test-session (s (list (list "" :thinking "nothing left to do")))
+      (setf (micro:session-display-hook s) (lambda (kind text) (push (cons kind text) shown)))
+      (ok (eq (micro:run-prompt s "go") :done))
+      (ok (has (uiop:read-file-string (micro:session-log-path s)) ";; nothing left to do"))
+      (ok (find-if (lambda (e) (has (cdr e) ";; nothing left to do")) shown) "the user sees it"))))
+
+(deftest refusal-is-an-error
+  (with-test-session (s (list (llm:make-llm-response :parts '() :finish-reason :stop)))
+    (ok (signals (micro:run-prompt s "go") 'micro:model-reply-error))
+    (ok (has (uiop:read-file-string (micro:session-log-path s)) "model call failed"))))
+
+(deftest turn-ends-in-debugger
+  (with-test-session (s '("(error \"left open\")"))
+    (ok (eq (micro:run-prompt s "go") :debugger))
+    (ok (has (uiop:read-file-string (micro:session-log-path s)) "debugger open"))))
+
+(deftest compiler-chatter-is-feedback
+  (let ((seen (make-string-output-stream)))
+    (with-test-session (s '("(defun calls-missing () (no-such-function-xyz)) (compile 'calls-missing)"))
+      (setf (micro:session-output-hook s) (lambda (text) (write-string text seen)))
+      (micro:run-prompt s "go")
+      (ok (not (has (get-output-stream-string seen) "NO-SUCH-FUNCTION-XYZ"))
+          "not printed output")
+      (ok (has (string-upcase (last-output s)) "NO-SUCH-FUNCTION-XYZ") "the model sees it"))))
 
 (deftest unreadable-reply
   (with-test-session (s '("(defun broken (x) (+ x 1)"))
