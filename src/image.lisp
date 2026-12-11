@@ -109,12 +109,19 @@ user."
 (defun spawn-image (session &key command)
   (unless process-protocol:*process-backend*
     (process-backend-uiop:use-uiop-process-backend))
-  (handler-case
-      (repl:repl-spawn (repl-backend-slynk:make-slynk-backend)
-                       :command (or command (image-command session))
-                       :directory (session-cwd session))
-    (repl:repl-connection-error (e)
-      (error 'image-start-error :message "could not start the image" :cause e))))
+  (let* ((cwd (session-cwd session))
+         ;; :directory only when it differs: a child chdir fails at random
+         ;; with EFAULT on macOS (process-backend-uiop#22)
+         (directory (and cwd
+                         (not (equal (uiop:native-namestring (uiop:ensure-directory-pathname cwd))
+                                     (uiop:native-namestring (uiop:getcwd))))
+                         cwd)))
+    (handler-case
+        (repl:repl-spawn (repl-backend-slynk:make-slynk-backend)
+                         :command (or command (image-command session))
+                         :directory directory)
+      (repl:repl-connection-error (e)
+        (error 'image-start-error :message "could not start the image" :cause e)))))
 
 (defun start-image (session)
   "Spawn a fresh image for SESSION and bootstrap it."
