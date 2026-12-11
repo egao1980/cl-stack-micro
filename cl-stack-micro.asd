@@ -1,7 +1,51 @@
 (defsystem "cl-stack-micro"
-  :version "0.0.1"
+  :version "0.1.0"
   :description "Micro agent harness on a live Lisp image: the model's whole reply is Lisp, evaluated over Slynk, with the debugger, history and system prompt as plain image state"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ()
-  :components ())
+  :depends-on ((:version "repl-protocol" "0.5.0")
+               (:version "repl-backend-slynk" "0.3.0")
+               (:version "process-protocol" "0.5.1")
+               (:version "process-backend-uiop" "0.3.5")
+               (:version "llm-protocol" "0.11.1")
+               (:version "llm-protocol-openai" "0.10.0")
+               (:version "llm-protocol-anthropic" "0.7.1")
+               (:version "http-protocol" "0.5.0")
+               (:version "http-backend-async" "0.5.2")
+               (:version "event-protocol" "0.4.0")
+               (:version "event-backend-libuv" "0.2.9")
+               (:version "lisp-source-protocol" "0.2.11")
+               (:version "cli-protocol" "0.3.0")
+               (:version "cli-backend-clingon" "0.3.0")
+               "alexandria"
+               "bordeaux-threads"
+               "uiop")
+  ;; spawned images load slynk with ASDF from where this image finds it:
+  ;; an install root, never loaded here
+  :properties (:cl-repo (:ci (:with ("slynk"))))
+  :serial t
+  :pathname "src"
+  :components ((:file "package")
+               (:file "conditions")
+               (:file "records")
+               (:file "reply")
+               (:file "session")
+               (:file "image")
+               (:file "model")
+               (:file "render")
+               (:file "save")
+               (:file "loop")
+               (:file "prompt")
+               (:file "cli"))
+  :in-order-to ((test-op (test-op "cl-stack-micro/tests"))))
+
+(defsystem "cl-stack-micro/tests"
+  :depends-on ("cl-stack-micro" "rove")
+  :pathname "tests"
+  :serial t
+  :components ((:file "package")
+               (:file "unit-test")
+               (:file "session-test"))
+  :perform (test-op (o c)
+             (unless (symbol-call :rove :run c)
+               (error "tests failed for ~A" (component-name c)))))

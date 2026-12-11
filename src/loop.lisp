@@ -1,0 +1,290 @@
+(in-package #:cl-stack-micro)
+
+;;; One reply: its forms evaluated in order at top level in WORK, each in its
+;;; own request (so *, ** and *** move as in a REPL), with the debugger as
+;;; plain output and the debugger operations routed to repl-protocol.
+
+(defun form-request (text)
+  "The request for one form: printed output goes to the listener (live),
+*, ** and *** move, and the values come back as printed strings (bounded),
+themselves printed with standard syntax."
+  (format nil "(cl:setq cl:*standard-output* cl:*terminal-io* cl:*trace-output* cl:*terminal-io*)
+(cl:let ((#90417=#:values (cl:multiple-value-list (cl:progn
+~a
+))))
+  (cl:finish-output cl:*terminal-io*)
+  (cl:setq cl:*** cl:** cl:** cl:* cl:* (cl:car #90417#))
+  (cl:let ((#90418=#:printed
+           (cl:let ((cl:*print-length* 100) (cl:*print-level* 8) (cl:*print-circle* cl:t)
+                    (cl:*print-readably* cl:nil) (cl:*print-right-margin* 100))
+             (cl:mapcar (cl:lambda (#90419=#:v)
+                          (cl:handler-case (cl:prin1-to-string #90419#)
+                            (cl:error (#90420=#:e)
+                              (cl:format cl:nil \"#<error printing a ~~(~~a~~): ~~a>\"
+                                         (cl:type-of #90419#) #90420#))))
+                        #90417#))))
+    (cl:with-standard-io-syntax
+      (cl:let ((cl:*print-readably* cl:nil)) (cl:prin1-to-string #90418#)))))"
+          text))
+
+(defmacro with-evaluation ((session) &body body)
+  "Run BODY with printed output captured and Ctrl-C forwarded to the image."
+  (let ((s (gensym "SESSION")))
+    `(let ((,s ,session))
+       (setf (session-evaluating ,s) t)
+       (unwind-protect
+            (handler-bind (#+sbcl
+                           (sb-sys:interactive-interrupt
+                             (lambda (c)
+                               (ignore-errors (repl:repl-interrupt (session-connection ,s)))
+                               (let ((r (find-restart 'continue c)))
+                                 (when r (invoke-restart r))))))
+              ,@body)
+         (setf (session-evaluating ,s) nil)))))
+
+(defmacro with-timeout-interrupts (() &body body)
+  "A REPL-TIMEOUT interrupts the request: the image lands in the debugger
+where the code was. After three tries the wait goes on without interrupts."
+  (let ((tries (gensym "TRIES")))
+    `(let ((,tries 0))
+       (handler-bind ((repl:repl-timeout
+                        (lambda (c)
+                          (declare (ignore c))
+                          (incf ,tries)
+                          (invoke-restart (if (<= ,tries 3) 'repl:interrupt 'repl:keep-waiting)))))
+         ,@body))))
+
+(defun start-capture (session)
+  (bt:with-lock-held ((session-lock session))
+    (setf (session-capture session) (make-string-output-stream))))
+
+(defun take-capture (session)
+  "Printed output since START-CAPTURE (waits a moment for the last of it)."
+  (sleep 0.02)
+  (bt:with-lock-held ((session-lock session))
+    (let ((s (session-capture session)))
+      (setf (session-capture session) nil)
+      (if s (get-output-stream-string s) ""))))
+
+(defun classify-result (result)
+  "→ (values kind data) for what an evaluation or a resumed request gave:
+:VALUES (printed strings), :DEBUGGER state, or :ABORTED reason."
+  (cond ((typep result 'repl:debugger-state) (values :debugger result))
+        ((not (typep result 'repl:eval-result)) (values :aborted (princ-to-string result)))
+        ((repl:eval-result-aborted-p result) (values :aborted (repl:eval-result-reason result)))
+        (t (let ((printed (first (repl:eval-result-values result))))
+             (handler-case (let ((v (decode-printed printed)))
+                             (if (and (listp v) (every #'stringp v))
+                                 (values :values v)
+                                 (values :values (repl:eval-result-values result))))
+               (error () (values :values (repl:eval-result-values result))))))))
+
+(defun remaining (deadline)
+  (max 1 (ceiling (- deadline (get-internal-real-time)) internal-time-units-per-second)))
+
+(defun eval-form-text (session text deadline)
+  (with-timeout-interrupts ()
+    (classify-result (repl:repl-eval (session-connection session) (form-request text)
+                                     :package "WORK" :timeout (remaining deadline)))))
+
+(defun follow-resumed (session thunk deadline)
+  "Run THUNK (a restart-frame or return-from-frame) on the innermost level,
+then collect what the interrupted request returns next."
+  ;; repl-protocol#25: these two report an abort and drop the resumed
+  ;; request's outcome, so the harness waits on that request itself.
+  (let* ((conn (session-connection session))
+         (state (repl:repl-debugger-state conn))
+         (request (and state (repl:debugger-state-request-id state)))
+         (serial (bt2:with-lock-held ((repl-protocol::wire-lock conn))
+                   (repl-protocol::wire-debug-serial conn))))
+    (unless request
+      (return-from follow-resumed (values :aborted "no request to follow")))
+    (handler-case (funcall thunk)
+      (repl:repl-remote-error () nil))
+    (multiple-value-bind (status value)
+        (with-timeout-interrupts ()
+          (repl-protocol::wire-await conn request :timeout (remaining deadline) :serial serial))
+      (let ((parser (or (gethash request (repl-protocol::connection-parsers conn))
+                        #'repl-protocol::parse-eval-values)))
+        (unless (eq status :debug)
+          (remhash request (repl-protocol::connection-parsers conn)))
+        (classify-result (repl-protocol::result-from conn status value parser))))))
+
+(defun debugger-command-result (session name args deadline)
+  "Run a debugger operation. → (values kind data): kind :TEXT (a string) for
+look-ups, else what the resumed request gave."
+  (let ((conn (session-connection session))
+        (repl:*repl-timeout* (remaining deadline)))
+    (handler-case
+        (ecase name
+          (:restart
+           (with-timeout-interrupts ()
+             (classify-result (repl:repl-invoke-restart conn (first args)))))
+          (:backtrace
+           (values :text
+                   (format nil "~{~a~^~%~}"
+                           (loop for f in (repl:repl-backtrace conn :start (first args) :end (second args))
+                                 collect (format nil "~d ~a" (repl:frame-info-index f)
+                                                 (shorten (repl:frame-info-description f) 200))))))
+          (:frame-locals
+           (let ((locals (repl:repl-frame-locals conn (first args))))
+             (values :text
+                     (if locals
+                         (format nil "~{~a~^~%~}"
+                                 (loop for l in locals
+                                       collect (format nil "~a = ~a" (repl:frame-local-name l)
+                                                       (shorten (princ-to-string (repl:frame-local-value l)) 300))))
+                         "; no locals"))))
+          (:eval-in-frame
+           (let ((v (repl:repl-eval-in-frame conn (first args) (second args) :package "WORK")))
+             (if (typep v 'repl:debugger-state)
+                 (values :debugger v)
+                 (values :text (format nil "=> ~a" (cap-text (princ-to-string v) *value-cap*))))))
+          (:restart-frame
+           (follow-resumed session (lambda () (repl:repl-restart-frame conn (first args))) deadline))
+          (:return-from-frame
+           (follow-resumed session (lambda () (repl:repl-return-from-frame conn (first args) (second args)))
+                           deadline)))
+      (repl:repl-invalid-restart (e) (values :text (format nil "; ~a" e)))
+      (repl:repl-not-in-debugger (e) (values :text (format nil "; ~a" e)))
+      (repl:repl-remote-error (e) (values :text (format nil "; ~a" e))))))
+
+(defun eval-reply (session code &key (timeout (session-last-timeout session)))
+  "Evaluate the forms of CODE. → (values model-text display-text): the output
+for the model (printed output included, capped) and for the user (printed
+output left out: they saw it live)."
+  (let ((model '()) (display '()))
+    (flet ((emit (text &key printed)
+             (unless (blank-string-p text)
+               (push text model)
+               (unless printed (push text display)))))
+      (dolist (n (take-notes session)) (emit n))
+      (multiple-value-bind (forms problems) (split-forms code)
+        (when problems
+          (dolist (p problems) (emit (format nil "; ~a" p)))
+          (emit "; the reply was not run")
+          (return-from eval-reply (values (format nil "~{~a~^~%~}" (reverse model))
+                                          (format nil "~{~a~^~%~}" (reverse display)))))
+        (let ((deadline (+ (get-internal-real-time) (* timeout internal-time-units-per-second)))
+              (printed (make-string-output-stream)))
+          (with-evaluation (session)
+            (loop for (form . rest) on forms
+                  do (start-capture session)
+                     (multiple-value-bind (kind data)
+                         (multiple-value-bind (name args)
+                             (and (plusp (session-debug-depth session))
+                                  (or (null (rest forms)) (not (integerp (form-value form))))
+                                  (debugger-command form))
+                           (if name
+                               (debugger-command-result session name args deadline)
+                               (eval-form-text session (form-text form) deadline)))
+                       (let ((out (take-capture session)))
+                         (write-string out printed)
+                         (emit (cap-text out *output-cap*) :printed t))
+                       (ecase kind
+                         (:values (emit (value-lines data)))
+                         (:text (emit data))
+                         (:aborted (emit (format nil "; aborted~@[: ~a~]" data)))
+                         (:debugger
+                          (let ((depth (session-debug-depth session)))
+                            (emit (debugger-block data depth))
+                            (when rest
+                              (emit (format nil "; ~d form~:p after it not run" (length rest))))
+                            (when (> depth *max-debug-depth*)
+                              (abort-debugger-levels session)
+                              (emit (format nil "; ~d debugger levels is over the cap of ~d: aborted to top level"
+                                            depth *max-debug-depth*)))
+                            (return))))))))))
+    (values (format nil "~{~a~^~%~}" (reverse model))
+            (format nil "~{~a~^~%~}" (reverse display)))))
+
+(defun take-inputs (session)
+  (bt:with-lock-held ((session-lock session))
+    (prog1 (reverse (session-inputs session))
+      (setf (session-inputs session) '()))))
+
+(defun finish-evaluation (session code model-text display-text &key usage seconds)
+  "Append the input answers and the output record, with the meter."
+  (declare (ignore code))
+  (let* ((meter (meter-line :usage usage
+                            :window (and usage (session-model session)
+                                         (model-window-cached session))
+                            :cost (and (session-cost-known session) (session-cost session))
+                            :seconds seconds
+                            :heap (image-heap session)
+                            :depth (session-debug-depth session)))
+         (output (if (blank-string-p model-text) meter (format nil "~a~%~a" model-text meter)))
+         (shown (if (blank-string-p display-text) meter (format nil "~a~%~a" display-text meter))))
+    (append-records session (append (mapcar (lambda (a) (make-record :input a)) (take-inputs session))
+                                    (list (make-record :output output))))
+    (show session :output shown)
+    output))
+
+(defvar *windows* (make-hash-table :test 'eq :weakness :key)
+  "Model → context window (or :unknown), looked up once.")
+
+(defun model-window-cached (session)
+  (let* ((model (session-model session))
+         (w (gethash model *windows*)))
+    (when (null w)
+      (setf w (or (model-window model) :unknown)
+            (gethash model *windows*) w))
+    (and (integerp w) w)))
+
+(defun run-step (session)
+  "One model call and its evaluation. → :DONE when the reply had no forms,
+else :CONTINUE."
+  (let ((t0 (get-internal-real-time)))
+    (multiple-value-bind (system records timeout) (read-state session)
+      (multiple-value-bind (text thinking usage)
+          (call-model (session-model session) (records-to-turns system records))
+        (let ((cost (usage-cost (session-model session) usage)))
+          (when cost
+            (incf (session-cost session) cost)
+            (setf (session-cost-known session) t)))
+        (let ((code (reply-code text thinking)))
+          (multiple-value-bind (forms problems) (split-forms code)
+            (cond
+              ((and (null forms) (null problems))
+               (unless (blank-string-p code)
+                 (append-records session (list (make-record :code code)))
+                 (show session :code code))
+               :done)
+              (t
+               (append-records session (list (make-record :code code)))
+               (show session :code code)
+               (multiple-value-bind (model-text display-text) (eval-reply session code :timeout timeout)
+                 (finish-evaluation session code model-text display-text
+                                    :usage usage
+                                    :seconds (/ (- (get-internal-real-time) t0)
+                                                internal-time-units-per-second)))
+               :continue))))))))
+
+(defun run-prompt (session text)
+  "Record TEXT as input, then run the model until a reply has no forms.
+→ :DONE, or :MAX-STEPS when *MAX-STEPS* model calls were not enough."
+  (append-records session (list (make-record :input text)))
+  (let ((result (loop repeat *max-steps*
+                      when (eq (run-step session) :done) return :done
+                      finally (progn
+                                (note session "; the turn stopped after ~d model calls" *max-steps*)
+                                (show session :note (format nil "; the turn stopped after ~d model calls"
+                                                            *max-steps*))
+                                (return :max-steps)))))
+    (when (and (eq result :done) (session-save-p session))
+      (save-when-idle session))
+    result))
+
+(defun run-user-code (session code)
+  "Send CODE (a ! line) straight to the image: recorded as code + output, no
+model turn. Works in the debugger too. → the output text."
+  (let ((t0 (get-internal-real-time)))
+    (read-state session)
+    (append-records session (list (make-record :code code)))
+    (multiple-value-bind (model-text display-text) (eval-reply session code)
+      (finish-evaluation session code model-text display-text
+                         :seconds (/ (- (get-internal-real-time) t0) internal-time-units-per-second)))))
+
+(defun image-eval (session code)
+  "Evaluate CODE as the user would with a ! line; returns the output text."
+  (run-user-code session code))

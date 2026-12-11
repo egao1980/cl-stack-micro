@@ -1,0 +1,267 @@
+(in-package #:cl-stack-micro)
+
+;;; The image: an SBCL with Slynk, spawned through repl-protocol. The harness
+;;; sends forms as strings and reads back only strings it parses with
+;;; repl-protocol's wire reader (no #., nothing interned).
+
+(defun lisp-string (text)
+  "TEXT as a Lisp string literal."
+  (repl:wire-form-string text))
+
+(defun decode-printed (printed)
+  "Data from PRINTED, the prin1 of a string that holds the prin1 of the data
+(what the harness's own image forms return)."
+  (let ((inner (repl:read-wire-form printed)))
+    (unless (stringp inner)
+      (error 'micro-error :message (format nil "image sent ~s, not a string" printed)))
+    (repl:read-wire-form inner)))
+
+(defun standard-print-form (form-text)
+  "A form that returns FORM-TEXT's value printed with standard syntax, as a
+string (so the image's printer settings never change what the harness reads)."
+  (format nil "(cl:let ((#1=#:value ~a)) (cl:with-standard-io-syntax (cl:let ((cl:*print-readably* cl:nil)) (cl:prin1-to-string #1#))))"
+          form-text))
+
+(defun image-call (session form-text &key (timeout 60))
+  "Evaluate FORM-TEXT (a harness form, in WORK) and return its value, read
+with the wire reader. A debugger or an abort signals MICRO-ERROR."
+  (let ((r (repl:repl-eval (session-connection session) (standard-print-form form-text)
+                           :package "WORK" :timeout timeout)))
+    (cond ((typep r 'repl:debugger-state)
+           (abort-debugger-levels session)
+           (error 'micro-error :message (format nil "harness form entered the debugger: ~a"
+                                                (repl:debugger-state-condition r))))
+          ((repl:eval-result-aborted-p r)
+           (error 'micro-error :message (format nil "harness form aborted: ~a"
+                                                (repl:eval-result-reason r))))
+          (t (decode-printed (first (repl:eval-result-values r)))))))
+
+;;; Start and bootstrap
+
+(defun bootstrap-form (system-prompt)
+  "Forms that make a new image ready: package WORK and its four variables."
+  (format nil "(cl:defpackage \"WORK\" (:use \"COMMON-LISP\"))
+(cl:defconstant work::+system+ ~a)
+(cl:defvar work::*system* work::+system+)
+(cl:defvar work::*history* cl:nil)
+(cl:defvar work::*timeout* ~d)
+t"
+          (lisp-string system-prompt) +default-timeout+))
+
+(defparameter +listener-form+
+  "(cl:let* ((c slynk::*emacs-connection*)
+       (out (slynk-backend:make-output-stream
+             (cl:lambda (s)
+               (cl:let ((slynk::*emacs-connection* c) (slynk::*send-counter* 0))
+                 (slynk::send-to-emacs (cl:list :write-string s))))))
+       (in (slynk-backend:make-input-stream
+            (cl:lambda ()
+              (cl:let ((a (slynk::read-from-minibuffer-in-emacs \"\")))
+                (cl:if a
+                       (cl:concatenate 'cl:string a (cl:string #\\Newline))
+                       (cl:error 'cl:end-of-file :stream cl:*standard-input*)))))))
+  (slynk-backend:make-auto-flush-thread out)
+  (cl:make-instance 'slynk::listener :out out :in in)
+  t)"
+  "Run once per connection: a Slynk listener whose output goes to the client
+as :write-string events (live output) and whose input asks the client
+(:read-from-minibuffer). Worker threads take its streams.")
+
+(defun handle-event (session kind data)
+  "repl-protocol event listener: printed output goes to the capture and the
+user."
+  (when (eq kind :output)
+    (let ((text data))
+      (bt:with-lock-held ((session-lock session))
+        (when (session-capture session)
+          (write-string text (session-capture session))))
+      (let ((hook (session-output-hook session)))
+        (when hook (funcall hook text))))))
+
+(defun answer-prompt (session kind prompt)
+  "Answer a question from the image through the session's input hook."
+  (let* ((hook (session-input-hook session))
+         (answer (and hook (funcall hook (or prompt "")))))
+    (when answer
+      (bt:with-lock-held ((session-lock session))
+        (push answer (session-inputs session))))
+    (if (eq kind :y-or-n-p)
+        (and answer (member (trim-blank answer) '("y" "yes") :test #'string-equal) t)
+        answer)))
+
+(defun image-command (session)
+  (or (session-command session) repl:*default-image-command*))
+
+(defun connect-image (session connection)
+  "Hook CONNECTION to SESSION and give it a listener."
+  (setf (session-connection session) connection)
+  (setf (repl:repl-event-listener connection)
+        (lambda (kind data) (handle-event session kind data)))
+  (setf (repl:wire-prompt-function connection)
+        (lambda (kind thread tag prompt)
+          (declare (ignore thread tag))
+          (answer-prompt session kind prompt)))
+  (let ((r (repl:repl-eval connection +listener-form+ :package "COMMON-LISP-USER")))
+    (unless (and (typep r 'repl:eval-result) (not (repl:eval-result-aborted-p r)))
+      (error 'image-start-error :message "the image refused the listener form")))
+  connection)
+
+(defun spawn-image (session &key command)
+  (unless process-protocol:*process-backend*
+    (process-backend-uiop:use-uiop-process-backend))
+  (handler-case
+      (repl:repl-spawn (repl-backend-slynk:make-slynk-backend)
+                       :command (or command (image-command session))
+                       :directory (session-cwd session))
+    (repl:repl-connection-error (e)
+      (error 'image-start-error :message "could not start the image" :cause e))))
+
+(defun start-image (session)
+  "Spawn a fresh image for SESSION and bootstrap it."
+  (connect-image session (spawn-image session))
+  (let ((r (repl:repl-eval (session-connection session)
+                           (bootstrap-form (session-system-prompt session))
+                           :package "COMMON-LISP-USER")))
+    (unless (and (typep r 'repl:eval-result) (not (repl:eval-result-aborted-p r)))
+      (error 'image-start-error :message "the image refused the bootstrap forms")))
+  (setf (session-last-system session) (session-system-prompt session)
+        (session-last-history session) '()
+        (session-last-timeout session) +default-timeout+)
+  session)
+
+(defun stop-image (session)
+  (let ((conn (session-connection session)))
+    (when conn
+      (ignore-errors (repl:repl-disconnect conn :kill t))
+      (setf (session-connection session) nil))))
+
+;;; State: *system*, *history*, *timeout*
+
+(defparameter +state-form+
+  "(cl:list
+ (cl:if (cl:and (cl:boundp 'work::*system*) (cl:stringp work::*system*)) work::*system* :bad)
+ (cl:handler-case
+     (cl:let ((h (cl:and (cl:boundp 'work::*history*) work::*history*)))
+       (cl:if (cl:and (cl:boundp 'work::*history*)
+                      (cl:listp h) (cl:list-length h)
+                      (cl:every (cl:lambda (r)
+                                  (cl:and (cl:consp r) (cl:symbolp (cl:car r)) (cl:car r)
+                                          (cl:member (cl:symbol-name (cl:car r)) '(\"INPUT\" \"CODE\" \"OUTPUT\")
+                                                     :test #'cl:string=)
+                                          (cl:stringp (cl:cdr r))))
+                                h))
+              (cl:mapcar (cl:lambda (r) (cl:list (cl:symbol-name (cl:car r)) (cl:cdr r))) h)
+              :bad))
+   (cl:error () :bad))
+ (cl:if (cl:and (cl:boundp 'work::*timeout*) (cl:realp work::*timeout*) (cl:plusp work::*timeout*))
+        (cl:ceiling (cl:* 1000 work::*timeout*))
+        :bad))"
+  "Harness form: the three state variables, each :BAD when its shape is
+wrong; history records come as (kind-name value).")
+
+(defun records-form (records)
+  "Form text for a list of WORK records."
+  (format nil "(cl:list~{ ~a~})"
+          (loop for r in records
+                collect (format nil "(cl:cons 'work::~a ~a)"
+                                (symbol-name (record-kind r)) (lisp-string (record-value r))))))
+
+(defun read-state (session)
+  "→ (values system records timeout-seconds) from the image. A bad shape
+gives the last good value, which is put back in the image, with a note."
+  (destructuring-bind (system history timeout) (image-call session +state-form+)
+    (if (stringp system)
+        (setf (session-last-system session) system)
+        (progn
+          (image-call session (format nil "(cl:setf work::*system* ~a)"
+                                      (lisp-string (session-last-system session))))
+          (note session "; *system* had a bad shape: put back the last good value")))
+    (if (listp history)
+        (setf (session-last-history session)
+              (loop for (name value) in history
+                    collect (make-record (kind-from-name name) value)))
+        (progn
+          (image-call session (format nil "(cl:setf work::*history* ~a)"
+                                      (records-form (session-last-history session))))
+          (note session "; *history* had a bad shape: put back the last good value (~d records)"
+                (length (session-last-history session)))))
+    (if (integerp timeout)
+        (setf (session-last-timeout session) (/ timeout 1000))
+        (progn
+          (image-call session (format nil "(cl:setf work::*timeout* ~a)"
+                                      (session-last-timeout session)))
+          (note session "; *timeout* had a bad shape: put back ~a" (session-last-timeout session))))
+    (values (session-last-system session)
+            (session-last-history session)
+            (session-last-timeout session))))
+
+(defun append-records (session records)
+  "Append RECORDS to the image's *history* (and the log). When *history* has
+a bad shape, the last good value plus RECORDS goes back, with a note."
+  (when records
+    (dolist (r records) (log-record session r))
+    (let ((ok (image-call session
+                          (format nil "(cl:let ((h work::*history*) (new ~a))
+  (cl:handler-case
+      (cl:if (cl:and (cl:listp h) (cl:list-length h))
+             (cl:progn (cl:setf work::*history* (cl:append h new)) :ok)
+             :bad)
+    (cl:error () :bad)))"
+                                  (records-form records)))))
+      (if (eq ok :ok)
+          (setf (session-last-history session)
+                (append (session-last-history session) records))
+          (let ((good (append (session-last-history session) records)))
+            (image-call session (format nil "(cl:setf work::*history* ~a)" (records-form good)))
+            (setf (session-last-history session) good)
+            (note session "; *history* had a bad shape: put back the last good value (~d records)"
+                  (length good)))))))
+
+(defun image-heap (session)
+  "Dynamic space in use, in bytes, or NIL."
+  (ignore-errors
+   (image-call session "(cl:or #+sbcl (sb-kernel:dynamic-usage) cl:nil)" :timeout 10)))
+
+(defun image-history (session)
+  "The history as the image holds it now (records), or :BAD."
+  (let ((h (second (image-call session +state-form+))))
+    (if (listp h)
+        (loop for (name value) in h collect (make-record (kind-from-name name) value))
+        h)))
+
+(defun image-system (session)
+  (first (image-call session +state-form+)))
+
+;;; Debugger levels
+
+(defun debug-levels (session)
+  "Pending debugger states, innermost first."
+  ;; repl-protocol keeps them per connection but exports only the innermost
+  ;; (repl-debugger-state); filed as repl-protocol#27.
+  (let ((conn (session-connection session)))
+    (if conn
+        (bt2:with-lock-held ((repl-protocol::wire-lock conn))
+          (copy-list (repl-protocol::wire-debuggers conn)))
+        '())))
+
+(defun session-debug-depth (session)
+  (length (debug-levels session)))
+
+(defun restart-index (state name)
+  "Index of the first restart of STATE called NAME (a leading * ignored)."
+  (position-if (lambda (r) (string-equal (string-left-trim "*" (repl:restart-info-name r)) name))
+               (repl:debugger-state-restarts state)))
+
+(defun abort-debugger-levels (session)
+  "Invoke ABORT on every pending debugger level. → how many were left."
+  (let ((conn (session-connection session))
+        (count 0))
+    (loop repeat 50
+          for state = (repl:repl-debugger-state conn)
+          while state
+          do (let ((i (or (restart-index state "ABORT")
+                          (1- (length (repl:debugger-state-restarts state))))))
+               (incf count)
+               (handler-case (repl:repl-invoke-restart conn i)
+                 (repl:repl-error () (return)))))
+    count))
