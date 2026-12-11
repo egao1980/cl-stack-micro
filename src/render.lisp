@@ -1,0 +1,87 @@
+(in-package #:cl-stack-micro)
+
+;;; Output text as a REPL shows it.
+
+(defparameter *output-cap* 6000
+  "Characters of printed output the model gets per reply.")
+
+(defparameter *value-cap* 2000
+  "Characters of one printed value the model gets.")
+
+(defparameter *debugger-frames* 8
+  "Frames shown in a debugger block.")
+
+(defun cap-text (text cap &key (what "characters"))
+  "TEXT cut to CAP characters, with a note of how much was cut."
+  (if (<= (length text) cap)
+      text
+      (format nil "~a~&; … ~d more ~a cut" (subseq text 0 cap) (- (length text) cap) what)))
+
+(defun value-lines (values)
+  (if values
+      (format nil "~{=> ~a~^~%~}" (mapcar (lambda (v) (cap-text v *value-cap*)) values))
+      "; no values"))
+
+(defun shorten (text n)
+  (let ((one (substitute #\Space #\Newline text)))
+    (if (> (length one) n) (concatenate 'string (subseq one 0 (- n 1)) "…") one)))
+
+(defun harness-frame-p (frame)
+  "True for the frames of the harness's own wrapper, SBCL's EVAL and Slynk's
+request machinery: the user's frames end where these start."
+  (let ((d (repl:frame-info-description frame)))
+    (some (lambda (marker) (search marker d))
+          '("\"top level form\"" "SB-C::%COMPILE-IN-LEXENV" "SB-C:EVAL-WITH-COMPILE"
+            "SB-IMPL::%SIMPLE-EVAL" "SB-INT:SIMPLE-EVAL-IN-LEXENV" "(EVAL " "SLYNK"))))
+
+(defun debugger-block (state depth)
+  "The block the model sees for STATE at DEPTH pending levels."
+  (let* ((frames (repl:debugger-state-frames state))
+         (user (or (loop for f in frames until (harness-frame-p f) collect f)
+                   (subseq frames 0 (min 2 (length frames))))))
+    (with-output-to-string (s)
+      (format s "DEBUGGER ~d  ~@[~a: ~]~a~%"
+              depth
+              (condition-type-name (repl:debugger-state-condition-type state))
+              (shorten (repl:debugger-state-condition state) 300))
+      (format s "restarts:~{ ~a~}~%"
+              (loop for r in (repl:debugger-state-restarts state)
+                    collect (format nil "~d ~a~@[ (~a)~]"
+                                    (repl:restart-info-index r)
+                                    (string-left-trim "*" (repl:restart-info-name r))
+                                    (let ((d (repl:restart-info-description r)))
+                                      (and d (shorten d 60))))))
+      (format s "frames:  ~{ ~a~}"
+              (loop for f in user
+                    repeat *debugger-frames*
+                    collect (format nil "~d ~a" (repl:frame-info-index f)
+                                    (shorten (repl:frame-info-description f) 120)))))))
+
+(defun condition-type-name (text)
+  "SIMPLE-ERROR from \"[Condition of type SIMPLE-ERROR]\"."
+  (when (stringp text)
+    (let ((p (search "of type " text)))
+      (if p
+          (string-right-trim "]" (subseq text (+ p 8)))
+          text))))
+
+(defun kilo (n)
+  (cond ((null n) "?")
+        ((< n 1000) (format nil "~d" n))
+        ((< n 1000000) (format nil "~dk" (round n 1000)))
+        (t (format nil "~,1fM" (/ n 1000000.0)))))
+
+(defun meter-line (&key usage window cost seconds heap depth)
+  "meter: ctx 12k/200k · cached 91% · $0.04 · 41s · heap 180M · debugger 1"
+  (let ((parts '()))
+    (when usage
+      (let* ((prompt (llm:llm-usage-prompt-tokens usage))
+             (cached (or (llm:llm-usage-cache-read-tokens usage) 0)))
+        (push (format nil "ctx ~a~@[/~a~]" (kilo prompt) (and window (kilo window))) parts)
+        (when (plusp prompt)
+          (push (format nil "cached ~d%" (round (* 100 cached) prompt)) parts))))
+    (when cost (push (format nil "$~,2f" cost) parts))
+    (when seconds (push (format nil "~ds" (round seconds)) parts))
+    (when heap (push (format nil "heap ~dM" (round heap (* 1024 1024))) parts))
+    (when (and depth (plusp depth)) (push (format nil "debugger ~d" depth) parts))
+    (format nil "meter: ~{~a~^ · ~}" (reverse parts))))
