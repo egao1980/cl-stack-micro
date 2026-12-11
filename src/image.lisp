@@ -237,7 +237,7 @@ a bad shape, the last good value plus RECORDS goes back, with a note."
 (defun debug-levels (session)
   "Pending debugger states, innermost first."
   ;; repl-protocol keeps them per connection but exports only the innermost
-  ;; (repl-debugger-state); filed as repl-protocol#26.
+  ;; (repl-debugger-state); filed as repl-protocol#27.
   (let ((conn (session-connection session)))
     (if conn
         (bt2:with-lock-held ((repl-protocol::wire-lock conn))

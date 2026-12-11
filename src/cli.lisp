@@ -127,30 +127,37 @@ input quits."
      :name "micro"
      :description "Micro agent harness on a live Lisp image."
      :options (list (opt "print" "Run this prompt headless and exit" :short #\p)
+                    (opt "cwd" "Working directory of the image (default: the current one)")
                     (opt "resume" "Resume the session in this directory from its saved core")
                     (opt "session-dir" "Directory for the session log (and core)")
                     (opt "save" "Save the image after each turn that ends idle" :kind :flag)))))
 
 (defun parse-cli (argv)
-  "→ plist (:print :resume :session-dir :save :help)."
+  "→ plist (:print :cwd :resume :session-dir :save :help :usage)."
   (let* ((backend (cli-backend-clingon:make-clingon-backend))
          (command (make-cli-command backend)))
     (multiple-value-bind (options free) (stack-cli:parse command argv :backend backend)
       (declare (ignore free))
       (flet ((get-opt (k) (stack-cli:get-option options k)))
-        (list :print (get-opt :print) :resume (get-opt :resume)
+        (list :print (get-opt :print) :cwd (get-opt :cwd) :resume (get-opt :resume)
               :session-dir (get-opt :session-dir) :save (get-opt :save)
               :help (get-opt :help)
               :usage (with-output-to-string (s)
                        (stack-cli:format-usage command :stream s :backend backend)))))))
 
 (defun main (&optional (argv (uiop:command-line-arguments)))
-  "Entry point: micro [-p PROMPT] [--resume DIR] [--session-dir DIR] [--save]."
+  "Entry point: micro [-p PROMPT] [--cwd DIR] [--resume DIR] [--session-dir DIR] [--save]."
   (let ((code 0))
     (handler-case
         (let ((args (parse-cli argv)))
           (cond ((getf args :help) (write-string (getf args :usage)))
-                (t (let ((dir (or (getf args :resume) (getf args :session-dir))))
+                (t (when (getf args :cwd)
+                     (let ((dir (uiop:ensure-directory-pathname (getf args :cwd))))
+                       (unless (uiop:directory-exists-p dir)
+                         (error 'micro-error :message (format nil "no directory ~a" (getf args :cwd))))
+                       (uiop:chdir dir)
+                       (setf *default-pathname-defaults* dir)))
+                   (let ((dir (or (getf args :resume) (getf args :session-dir))))
                      (if (getf args :print)
                          (unless (eq :done (run-headless (getf args :print)
                                                          :directory dir

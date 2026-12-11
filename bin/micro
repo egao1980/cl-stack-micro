@@ -1,0 +1,14 @@
+#!/bin/sh
+# micro: start cl-stack-micro from this checkout through cl-repo.
+# The image works in the directory you start it from.
+set -eu
+here=$(cd "$(dirname "$0")/.." && pwd)
+cwd=$(pwd)
+cd "$here"
+exec cl-repo run -- sbcl --noinform --non-interactive \
+  --eval '(handler-bind ((warning (function muffle-warning)))
+            (let ((*standard-output* (make-broadcast-stream))
+                  (*error-output* (make-broadcast-stream)))
+              (asdf:load-system "cl-stack-micro")))' \
+  --eval '(micro:main)' \
+  --end-toplevel-options --cwd "$cwd" "$@"

@@ -2,7 +2,7 @@
 
 A micro agent harness where the model talks to a live Common Lisp image and nothing else.
 
-**Status: alpha, first version in progress.** Claude does most of the typing here, I steer.
+**Status: alpha, 0.1.0.** The loop, the debugger and the terminal front end work and have tests. Saving the image does not work yet. Claude does most of the typing here, I steer.
 
 I wanted to see how small a harness can get when the language already has a REPL, a debugger with restarts, and images you can save. Other small harnesses return an error as traceback text after the stack is gone. A Lisp image stops with the stack still live, so the model can fix the function and carry on from where it broke.
 
@@ -92,11 +92,77 @@ A line that starts with `!` goes straight to the image and skips the model:
 
 ## Saving
 
-The session is the image, so a saved core is the whole session: history, prompt, definitions.
+Not built yet. The plan: the session is the image, so a saved core is the whole session.
 
-- SBCL will not save with other threads running, and Slynk has threads. So the image stops Slynk, saves with `save-lisp-and-die`, and the harness starts the new core and reconnects.
-- Saves happen when the image is idle after an empty reply, never inside the debugger.
-- A text log on disk stays as the readable trail.
+- SBCL will not save with other threads running, and Slynk has threads. So the image would stop Slynk, save with `save-lisp-and-die`, and the harness would start the new core and reconnect.
+- Saves would happen when the image is idle after an empty reply, never inside the debugger.
+- `--save` and `--resume` are in the command line already and say "not built yet".
+
+The text log is there now: every record is appended to `session.lisp` in the session directory, input and output as comments, code as code.
+
+## Running it
+
+You need SBCL through Roswell and [cl-repo](https://github.com/egao1980/cl-repository). From a checkout:
+
+```
+cl-repo sync
+bin/micro                      # interactive: a line is a prompt, !code goes to the image, Ctrl-D quits
+bin/micro -p "your prompt"     # headless: printed output on stdout, code and values on stderr
+```
+
+`bin/micro` runs `cl-repo run -- sbcl ... --eval (micro:main)` in the checkout and points the image at the directory you started it from. Options: `-p PROMPT`, `--cwd DIR`, `--session-dir DIR`. Sessions go to `~/.cl-stack-micro/sessions/` (or `$MICRO_HOME/sessions/`).
+
+The model comes from the environment:
+
+| Variable | What |
+|----------|------|
+| `ANTHROPIC_API_KEY` | Claude. Model `claude-opus-5-5` unless `MICRO_MODEL` says otherwise. Adaptive thinking with summaries, prompt caching on. |
+| `MICRO_EFFORT` | Claude effort, default `high`. |
+| `MICRO_BASE_URL`, `MICRO_API_KEY`, `MICRO_MODEL` | Any OpenAI-compatible server instead. Takes precedence over the Claude key. |
+| `MICRO_MODE` | For that server: `thinking` (default; temperature 1.0, top_p 0.95, top_k 20) or `instruct` (temperature 0.7, top_p 0.8, presence_penalty 1.5, thinking off). |
+| `MICRO_MAX_TOKENS` | Reply cap, default 16000. |
+
+A run, headless, with Claude Opus 5.5:
+
+```
+$ bin/micro -p "what is the 30th Fibonacci number? define a function for it"
+The 30th Fibonacci number is 832,040 (counting F(0)=0, F(1)=1).
+```
+
+and on stderr:
+
+```
+(defun fib (n)
+  "Return the Nth Fibonacci number, with F(0)=0 and F(1)=1."
+  (check-type n (integer 0))
+  (let ((a 0) (b 1))
+    (dotimes (i n a)
+      (psetf a b
+             b (+ a b)))))
+
+(fib 30)
+
+(format t "The 30th Fibonacci number is ~:D (counting F(0)=0, F(1)=1).~%" (fib 30))
+=> FIB
+=> 832040
+=> NIL
+meter: ctx 736/1.0M · cached 0% · $0.01 · 4s · heap 125M
+```
+
+The system prompt is under the minimum cacheable size, so the first call shows 0% cached. Later calls in a session read the prefix from cache.
+
+Libraries: the model installs with `cl-repo install`. The image does not see a new install by itself, so the prompt tells it to push the install directory onto `asdf:*central-registry*` before `asdf:load-system`.
+
+## From Lisp
+
+```lisp
+(micro:with-session (s :model (micro:model-from-env))
+  (micro:run-prompt s "…")        ; to the empty reply
+  (micro:run-user-code s "(+ 1 2)") ; a ! line
+  (micro:image-history s))          ; the records
+```
+
+`micro:make-scripted-model` takes a list of replies for tests and demos.
 
 ## Later
 
