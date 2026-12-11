@@ -17,8 +17,13 @@ empty reply."))
 (define-condition image-start-error (micro-error)
   ((cause :initarg :cause :initform nil :reader image-start-error-cause))
   (:report (lambda (c s)
-             (format s "~a~@[ (cause: ~a)~]" (micro-error-message c)
-                     (image-start-error-cause c))))
+             (format s "~a" (micro-error-message c))
+             ;; the whole chain: repl-spawn-error hides the launch error
+             (loop for e = (image-start-error-cause c)
+                     then (ignore-errors (slot-value e 'repl-protocol::cause))
+                   for depth below 4
+                   while e
+                   do (format s "~% cause: ~a" e))))
   (:documentation "The image did not start or did not take the bootstrap."))
 
 (define-condition image-save-error (micro-error) ()

@@ -100,14 +100,17 @@ MODEL-CONFIG-ERROR."
                 :message "no model: set ANTHROPIC_API_KEY, or MICRO_BASE_URL and MICRO_MODEL")))))
 
 (defun call-with-http (thunk)
-  "Call THUNK with http-backend-async on a fresh libuv event loop bound."
-  (let* ((eb (event-backend-libuv:make-libuv-backend))
-         (el (event-protocol:make-event-loop eb))
-         (http-backend-async:*event-backend-maker* (lambda () eb)))
-    (event-protocol:with-event-backend (eb)
-      (event-protocol:with-event-loop-var (el)
-        (let ((http-protocol:*http-backend* (http-backend-async:make-async-backend)))
-          (funcall thunk))))))
+  "Call THUNK with http-backend-async on a fresh libuv event loop bound.
+Warnings are muffled: the first call loads http2, whose redefinition and
+FTYPE warnings would land on the user's screen."
+  (handler-bind ((warning #'muffle-warning))
+    (let* ((eb (event-backend-libuv:make-libuv-backend))
+           (el (event-protocol:make-event-loop eb))
+           (http-backend-async:*event-backend-maker* (lambda () eb)))
+      (event-protocol:with-event-backend (eb)
+        (event-protocol:with-event-loop-var (el)
+          (let ((http-protocol:*http-backend* (http-backend-async:make-async-backend)))
+            (funcall thunk)))))))
 
 (defun call-model (model turns)
   "→ (values text thinking usage) for TURNS. Signals MODEL-REPLY-ERROR when
