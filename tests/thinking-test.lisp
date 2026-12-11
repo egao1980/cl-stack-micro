@@ -49,6 +49,21 @@
     (ok (null ids))
     (ok (equal text "(no tags)"))))
 
+(deftest printed-history-loses-its-tagged-blocks-for-claude
+  (let* ((printed (format nil "=> ((INPUT . \"go\") (CODE . \";;@think 1~%;; check the month~%;; and the day~%~%(+ 1 2)\"))~%meter: ctx 1k"))
+         (stripped (micro::strip-think-text printed)))
+    (ok (equal stripped (format nil "=> ((INPUT . \"go\") (CODE . \"(+ 1 2)\"))~%meter: ctx 1k")))
+    (ok (equal "no tags here" (micro::strip-think-text "no tags here")))
+    (testing "in the request: output records for Claude, not for a local server"
+      (let ((records (list (micro:make-record :input "go")
+                           (micro:make-record :code "(setf *history* (cddr *history*))")
+                           (micro:make-record :output printed))))
+        (ok (not (search "check the month"
+                         (llm:turn-text (car (last (history-for records '() (test-model))))))))
+        (ok (search "check the month"
+                    (llm:turn-text (car (last (history-for records '()
+                                                           (test-model :provider :openai-compat)))))))))))
+
 (deftest anthropic-gets-the-native-block
   (let* ((model (test-model))
          (store (list (store-entry 1 (thinking-part "check the month" "SIG"))))
@@ -196,13 +211,21 @@
                              :reason "prefix_binding_mismatch"))))
 
 (deftest dropped-blocks-noted-once
-  (with-test-session (s (list (dropped-response "(+ 1 1)") (dropped-response "(+ 2 2)")))
-    (micro:run-prompt s "go")
-    (let ((outs (output-records s)))
-      (ok (= 1 (count-if (lambda (o) (has o "the API dropped 1 stored thinking block")) outs))
-          "one note")
-      (ok (= 2 (count-if (lambda (o) (has o "thinking dropped 1")) outs))
-          "the meter counts it on each step"))))
+  (let ((shown '()))
+    (with-test-session (s (list (dropped-response "(+ 1 1)") (dropped-response "(+ 2 2)")))
+      (setf (micro:session-display-hook s) (lambda (kind text) (push (cons kind text) shown)))
+      (micro:run-prompt s "go")
+      (ok (= 1 (count-if (lambda (e) (and (eq (car e) :note)
+                                          (has (cdr e) "the API dropped 1 stored thinking block")))
+                         shown))
+          "one note to the user")
+      (ok (= 2 (count-if (lambda (e) (and (eq (car e) :output) (has (cdr e) "thinking dropped 1")))
+                         shown))
+          "the user's meter counts it on each step")
+      (ok (has (uiop:read-file-string (micro:session-log-path s)) "the API dropped 1")
+          "the log has the note")
+      (ok (notany (lambda (o) (or (has o "dropped") (has o "thinking"))) (output-records s))
+          "the model's records say nothing about it"))))
 
 (deftest refusal-names-its-category
   (with-test-session (s (list (make-instance 'llm-protocol-anthropic:anthropic-response

@@ -71,6 +71,41 @@ without the tagged blocks (tag line, its ;; lines, one blank line after)."
                  (t (push line out)))))
     (values (nreverse ids) (join-lines (nreverse out)))))
 
+(defun think-tag-at (text start)
+  "Position of the next ;;@think <digits> in TEXT from START, or NIL."
+  (loop for p = (search +think-tag+ text :start2 start)
+        while p
+        do (let ((d (+ p (length +think-tag+))))
+             (when (and (< d (length text)) (digit-char-p (char text d)))
+               (return p))
+             (setf start (1+ p)))))
+
+(defun strip-think-text (text)
+  "TEXT without any tagged block, wherever it starts: inside a printed
+*history* value too. A block runs from the tag to the end of its line, then
+the ;; lines after it and one blank line."
+  (let ((out (make-string-output-stream))
+        (pos 0)
+        (n (length text)))
+    (loop for p = (think-tag-at text pos)
+          while p
+          do (write-string text out :start pos :end p)
+             (let ((e (or (position #\Newline text :start p) n)))
+               (loop
+                 (when (>= e n) (return))
+                 (let* ((ls (1+ e))
+                        (le (or (position #\Newline text :start ls) n))
+                        (line (subseq text ls le)))
+                   (cond ((and (comment-line-p line) (not (think-tag-id line)))
+                          (setf e le))
+                         ((blank-string-p line)
+                          (setf e le)
+                          (return))
+                         (t (return)))))
+               (setf pos (min n (if (< e n) (1+ e) e)))))
+    (write-string text out :start pos)
+    (get-output-stream-string out)))
+
 (defun provider-name (model)
   (string-downcase (symbol-name (model-provider model))))
 
@@ -90,14 +125,17 @@ without the tagged blocks (tag line, its ;; lines, one blank line after)."
 
 (defun code-record-parts (code store model)
   "→ (values thinking-parts text) for a code record's CODE as MODEL gets it.
-Anthropic: the stored thinking blocks, the text without tagged lines.
+Anthropic: the stored thinking blocks, the text without tagged blocks.
 Chat completions: one thinking part (sent as reasoning_content). Replay off:
 no parts and no tagged lines. :TEXT replay (not on Anthropic): CODE as is."
-  (multiple-value-bind (ids text) (split-think-tags code)
-    (flet ((text () (if (blank-string-p text) ";" text)))
-      (let ((replay (model-replay model))
-            (anthropic (eq (model-provider model) :anthropic)))
+  (let ((anthropic (eq (model-provider model) :anthropic))
+        (replay (model-replay model)))
+    (multiple-value-bind (ids text) (split-think-tags code)
+      (flet ((text ()
+               (let ((text (if anthropic (strip-think-text text) text)))
+                 (if (blank-string-p text) ";" text))))
         (cond
+          ((and (null ids) anthropic) (values nil (text)))
           ((null ids) (values nil code))
           ((and (eq replay :text) (not anthropic)) (values nil code))
           ((not (eq replay :native)) (values nil (text)))
@@ -140,16 +178,29 @@ no parts and no tagged lines. :TEXT replay (not on Anthropic): CODE as is."
     (mapcar (lambda (id part) (cons id (thinking-summary part))) ids parts)))
 
 (defun note-dropped (session dropped)
-  "Keep DROPPED for the meter; one harness note when it first goes up."
+  "Keep DROPPED for the user's meter; one note to the user (and the log) when
+it first goes up. Not in *history*: words about the model's reasoning in a
+user turn can get a Claude call refused."
   (setf (session-dropped session) (or dropped 0))
   (cond ((zerop (session-dropped session))
          (setf (session-dropped-noted session) 0))
         ((> (session-dropped session) (session-dropped-noted session))
          (setf (session-dropped-noted session) (session-dropped session))
-         (note session "; the API dropped ~d stored thinking block~:p: *history* or *system* changed before ~:*~[them~;it~:;them~]"
-               (session-dropped session)))))
+         (let ((text (format nil "; the API dropped ~d stored thinking block~:p: *history* or *system* changed before ~:*~[them~;it~:;them~]"
+                             (session-dropped session))))
+           (log-comment session (format nil "~a~%" text))
+           (show session :note text)))))
 
 (defun history-turns (system records store model)
-  "The turns MODEL gets for SYSTEM, RECORDS and the thinking STORE."
-  (records-to-turns system records
-                    :code-parts (lambda (r) (code-record-parts (record-value r) store model))))
+  "The turns MODEL gets for SYSTEM, RECORDS and the thinking STORE. Claude
+never gets a tagged block as text, in any record: a summary echoed back as
+plain text (say a printed *history*) gets the call refused."
+  (let ((records (if (eq (model-provider model) :anthropic)
+                     (mapcar (lambda (r)
+                               (if (eq (record-kind r) :code)
+                                   r
+                                   (make-record (record-kind r) (strip-think-text (record-value r)))))
+                             records)
+                     records)))
+    (records-to-turns system records
+                      :code-parts (lambda (r) (code-record-parts (record-value r) store model)))))

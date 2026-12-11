@@ -217,22 +217,29 @@ it is REPL feedback."
       (setf (session-inputs session) '()))))
 
 (defun finish-evaluation (session code model-text display-text &key usage seconds)
-  "Append the input answers and the output record, with the meter."
+  "Append the input answers and the output record, with the meter. The
+thinking drop count is on the user's meter only: words about the model's
+reasoning in a user turn can get a Claude call refused."
   (declare (ignore code))
-  (let* ((meter (meter-line :usage usage
-                            :window (and usage (session-model session)
-                                         (model-window-cached session))
-                            :cost (and (session-cost-known session) (session-cost session))
-                            :seconds seconds
-                            :heap (image-heap session)
-                            :depth (session-debug-depth session)
-                            :dropped (and usage (session-dropped session))))
-         (output (if (blank-string-p model-text) meter (format nil "~a~%~a" model-text meter)))
-         (shown (if (blank-string-p display-text) meter (format nil "~a~%~a" display-text meter))))
-    (append-records session (append (mapcar (lambda (a) (make-record :input a)) (take-inputs session))
-                                    (list (make-record :output output))))
-    (show session :output shown)
-    output))
+  (flet ((meter (&optional dropped)
+           (meter-line :usage usage
+                       :window (and usage (session-model session)
+                                    (model-window-cached session))
+                       :cost (and (session-cost-known session) (session-cost session))
+                       :seconds seconds
+                       :heap (image-heap session)
+                       :depth (session-debug-depth session)
+                       :dropped dropped)))
+    (let* ((meter (meter))
+           (user-meter (meter (and usage (session-dropped session))))
+           (output (if (blank-string-p model-text) meter (format nil "~a~%~a" model-text meter)))
+           (shown (if (blank-string-p display-text)
+                      user-meter
+                      (format nil "~a~%~a" display-text user-meter))))
+      (append-records session (append (mapcar (lambda (a) (make-record :input a)) (take-inputs session))
+                                      (list (make-record :output output))))
+      (show session :output shown)
+      output)))
 
 (defvar *windows* (make-hash-table :test 'eq :weakness :key)
   "Model → context window (or :unknown), looked up once.")
