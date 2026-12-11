@@ -97,6 +97,7 @@ The session is the image, so a saved core is the whole session: history, prompt,
 - With `--save`, the image is saved after every turn that ends idle (never inside the debugger) as `image.core` in the session directory.
 - SBCL will not save with other threads running, and Slynk has threads. So the image's main thread stops Slynk, ends the other threads and calls `save-lisp-and-die`. The harness then starts the new core and reconnects. Each save is a full core, about 45 MB.
 - `--resume DIR` starts from the core in DIR.
+- Not on Windows yet: there the main thread cannot be interrupted out of its stdin read, so `--save` reports that and goes on without saving.
 - The text log is there either way: every record is appended to `session.lisp` in the session directory, input and output as comments, code as code. Thinking goes there too, as `;;` lines.
 
 ## Running it

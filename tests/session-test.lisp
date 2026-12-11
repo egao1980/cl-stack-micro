@@ -204,6 +204,8 @@
         "the answer is an input record")))
 
 (deftest save-and-resume
+  #+win32 (skip "saving is not supported on Windows yet")
+  #-win32
   (let ((dir (test-directory)))
     (micro:with-session (s :model (micro:make-scripted-model '("(defun keep-me () 42)"))
                            :directory dir :save-p t)

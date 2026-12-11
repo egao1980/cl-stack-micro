@@ -24,12 +24,15 @@ The pause lets this request's reply out before the threads end."
 
 (defun save-session (session &key (timeout 120))
   "Save SESSION's image as image.core in the session directory, then start
-the saved core and reconnect. Only when idle: never in the debugger.
+the saved core and reconnect. Only when idle: never in the debugger, and not
+on Windows (the main thread cannot be interrupted out of its stdin read).
 SBCL saves only with one thread, and Slynk has several, so the image's main
 thread stops the servers, ends every other thread and calls
 SAVE-LISP-AND-DIE; the harness waits for the process to exit."
   (when (plusp (session-debug-depth session))
     (error 'image-save-error :message "the image is in the debugger"))
+  (when (image-call session "(cl:and (cl:member :win32 cl:*features*) cl:t)")
+    (error 'image-save-error :message "saving is not supported on Windows yet"))
   (let* ((dir (session-directory session))
          (core (merge-pathnames "image.core" dir))
          (tmp (merge-pathnames "image.core.tmp" dir))
