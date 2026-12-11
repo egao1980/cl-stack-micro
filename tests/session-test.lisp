@@ -202,3 +202,15 @@
     (ok (has (last-output s) "=> (\"hello there\" 1)"))
     (ok (member "hello there" (micro:image-history s) :key #'micro:record-value :test #'equal)
         "the answer is an input record")))
+
+(deftest save-and-resume
+  (let ((dir (test-directory)))
+    (micro:with-session (s :model (micro:make-scripted-model '("(defun keep-me () 42)"))
+                           :directory dir :save-p t)
+      (micro:run-prompt s "go")
+      (ok (probe-file (merge-pathnames "image.core" dir)) "a core after the idle turn")
+      (ok (has (micro:run-user-code s "(keep-me)") "=> 42") "the session goes on in the saved core"))
+    (micro:with-session (s :model (micro:make-scripted-model '()) :directory dir :resume t)
+      (ok (has (micro:run-user-code s "(keep-me)") "=> 42") "--resume starts from it")
+      (ok (member "go" (micro:image-history s) :key #'micro:record-value :test #'equal)
+          "with the history"))))

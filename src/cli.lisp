@@ -36,87 +36,79 @@ session directory."
 
 ;;; Terminal display
 
-(defun colour-p (stream)
-  (and (not (uiop:getenv "NO_COLOR"))
-       (not (equal (uiop:getenv "TERM") "dumb"))
-       #+sbcl (ignore-errors
-               (let ((fd (sb-sys:fd-stream-fd (sb-impl::stream-output-stream stream))))
-                 (= 1 (sb-unix:unix-isatty fd))))
-       #-sbcl nil))
-
-(defun write-code (code stream colour)
-  "CODE with comment lines dimmed when COLOUR."
-  (dolist (line (split-lines code))
-    (if (and colour (let ((l (string-left-trim " " line)))
-                      (and (plusp (length l)) (char= (char l 0) #\;))))
-        (format stream "~c[2m~a~c[0m~%" #\Esc line #\Esc)
-        (write-line line stream)))
-  (finish-output stream))
-
 (defun terminal-hooks (out err &key headless)
-  "→ (values output-hook display-hook input-hook). Printed output goes to OUT;
-code and results go to OUT (interactive) or ERR (headless)."
-  (let ((show (if headless err out))
-        (colour (colour-p (if headless err out))))
+  "→ (values output-hook display-hook input-hook colour). Interactive: all on
+OUT, printed output with the │ gutter. Headless: printed output plain on OUT
+(the result), the rest on ERR."
+  (let* ((show (if headless err out))
+         (colour (colour-wanted-p show)))
     (values
-     (lambda (text) (write-string text out) (finish-output out))
-     (lambda (kind text)
-       (fresh-line show)
-       (ecase kind
-         (:code (write-code text show colour))
-         ((:output :note :input) (write-line text show)))
-       (finish-output show))
+     (if headless
+         (lambda (text) (write-string text out) (finish-output out))
+         (printed-writer out colour))
+     (display-writer show colour)
      (lambda (prompt)
        (fresh-line out)
-       (write-string (if (blank-string-p prompt) "? " prompt) out)
+       (write-string (paint :question (if (blank-string-p prompt) "? " prompt) colour) out)
        (finish-output out)
-       (read-line *standard-input* nil nil)))))
+       (read-line *standard-input* nil nil))
+     colour)))
 
 ;;; Runs
 
 (defun run-headless (prompt &key model directory resume save-p)
   "Run PROMPT to the empty reply. Printed output goes to standard output;
-code, values and meters to standard error. → :DONE or :MAX-STEPS."
+code, values and meters to standard error. → :DONE, :DEBUGGER or :MAX-STEPS."
   (multiple-value-bind (output display input)
       (terminal-hooks *standard-output* *error-output* :headless t)
     (with-session (s :model (or model (model-from-env)) :directory directory :resume resume
                      :save-p save-p :output-hook output :display-hook display :input-hook input)
+      (funcall display :rule "turn 1")
+      (funcall display :input prompt)
       (run-prompt s prompt))))
 
 (defun run-interactive (&key model directory resume save-p)
   "The terminal session: a line is a prompt, !code goes to the image, end of
-input quits."
-  (multiple-value-bind (output display input)
+input quits. Each line gets a rule (── turn n ── or ── you, code ──) and is
+shown again under it; on a terminal the typed line is replaced."
+  (multiple-value-bind (output display input colour)
       (terminal-hooks *standard-output* *error-output*)
     (with-session (s :model (or model (model-from-env)) :directory directory :resume resume
                      :save-p save-p :output-hook output :display-hook display :input-hook input)
-      (format t "~&cl-stack-micro ~a · ~a · session ~a~%; a line is a prompt, !code goes to the image, Ctrl-D quits~%"
+      (format t "~&cl-stack-micro ~a · ~a · session ~a~%~a~%"
               (asdf:component-version (asdf:find-system "cl-stack-micro"))
               (model-id (session-model s))
-              (uiop:native-namestring (session-directory s)))
-      (loop
-        (fresh-line)
-        (write-string "> ")
-        (finish-output)
-        (let ((line (handler-case (read-line *standard-input* nil nil)
-                      #+sbcl (sb-sys:interactive-interrupt () ""))))
-          (unless line (terpri) (return))
-          (let ((line (trim-blank line)))
-            (unless (string= line "")
-              (handler-case
-                  (handler-bind (#+sbcl
-                                 (sb-sys:interactive-interrupt
-                                   (lambda (c)
-                                     (declare (ignore c))
-                                     (unless (session-evaluating s)
-                                       (throw 'interrupted nil)))))
-                    (catch 'interrupted
-                      (if (char= (char line 0) #\!)
-                          (run-user-code s (subseq line 1))
-                          (run-prompt s line))))
-                (micro-error (e) (format *error-output* "~&; ~a~%" e))
-                (llm:llm-error (e) (format *error-output* "~&; model error: ~a~%" e))
-                (repl:repl-error (e) (format *error-output* "~&; image error: ~a~%" e))))))))))
+              (uiop:native-namestring (session-directory s))
+              (paint :note "; a line is a prompt, !code goes to the image, Ctrl-D quits" colour))
+      (let ((turn 0)
+            (tty (terminal-stream-p *standard-output*)))
+        (loop
+          (fresh-line)
+          (write-string (paint :prompt "> " colour))
+          (finish-output)
+          (let ((line (handler-case (read-line *standard-input* nil nil)
+                        #+sbcl (sb-sys:interactive-interrupt () ""))))
+            (unless line (terpri) (return))
+            (let* ((line (trim-blank line))
+                   (code-p (and (plusp (length line)) (char= (char line 0) #\!))))
+              (unless (string= line "")
+                (when tty (format t "~c[1A~c[2K~c" #\Esc #\Esc #\Return))
+                (funcall display :rule (if code-p "you, code" (format nil "turn ~d" (incf turn))))
+                (funcall display :input line)
+                (handler-case
+                    (handler-bind (#+sbcl
+                                   (sb-sys:interactive-interrupt
+                                     (lambda (c)
+                                       (declare (ignore c))
+                                       (unless (session-evaluating s)
+                                         (throw 'interrupted nil)))))
+                      (catch 'interrupted
+                        (if code-p
+                            (run-user-code s (subseq line 1))
+                            (run-prompt s line))))
+                  (micro-error (e) (funcall display :note (format nil "; ~a" e)))
+                  (llm:llm-error (e) (funcall display :note (format nil "; model error: ~a" e)))
+                  (repl:repl-error (e) (funcall display :note (format nil "; image error: ~a" e))))))))))))
 
 (defun make-cli-command (backend)
   (flet ((opt (name help &rest keys)

@@ -292,7 +292,8 @@ gives no usable reply signals MODEL-REPLY-ERROR (logged first)."
              (show session :note line))))
     (let ((result (handler-bind ((model-reply-error
                                    (lambda (e) (stop-note "; model call failed: ~a" e))))
-                    (loop repeat *max-steps*
+                    (loop for step from 1 to *max-steps*
+                          do (show session :step (format nil "· step ~d" step))
                           when (eq (run-step session) :done) return :done
                           finally (progn
                                     (note session "; the turn stopped after ~d model calls" *max-steps*)

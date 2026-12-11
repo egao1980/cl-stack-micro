@@ -2,7 +2,7 @@
 
 A micro agent harness where the model talks to a live Common Lisp image and nothing else.
 
-**Status: alpha, 0.1.0.** The loop, the debugger and the terminal front end work and have tests. Saving the image does not work yet. Claude does most of the typing here, I steer.
+**Status: alpha, 0.1.1.** The loop, the debugger, the terminal front end and saving the image work and have tests. It runs on SBCL only. Claude does most of the typing here, I steer.
 
 I wanted to see how small a harness can get when the language already has a REPL, a debugger with restarts, and images you can save. Other small harnesses return an error as traceback text after the stack is gone. A Lisp image stops with the stack still live, so the model can fix the function and carry on from where it broke.
 
@@ -92,13 +92,12 @@ A line that starts with `!` goes straight to the image and skips the model:
 
 ## Saving
 
-Not built yet. The plan: the session is the image, so a saved core is the whole session.
+The session is the image, so a saved core is the whole session: history, prompt, definitions.
 
-- SBCL will not save with other threads running, and Slynk has threads. So the image would stop Slynk, save with `save-lisp-and-die`, and the harness would start the new core and reconnect.
-- Saves would happen when the image is idle after an empty reply, never inside the debugger.
-- `--save` and `--resume` are in the command line already and say "not built yet".
-
-The text log is there now: every record is appended to `session.lisp` in the session directory, input and output as comments, code as code.
+- With `--save`, the image is saved after every turn that ends idle (never inside the debugger) as `image.core` in the session directory.
+- SBCL will not save with other threads running, and Slynk has threads. So the image's main thread stops Slynk, ends the other threads and calls `save-lisp-and-die`. The harness then starts the new core and reconnects. Each save is a full core, about 45 MB.
+- `--resume DIR` starts from the core in DIR.
+- The text log is there either way: every record is appended to `session.lisp` in the session directory, input and output as comments, code as code. Thinking goes there too, as `;;` lines.
 
 ## Running it
 
@@ -152,6 +151,29 @@ meter: ctx 736/1.0M · cached 0% · $0.01 · 4s · heap 125M
 The system prompt is under the minimum cacheable size, so the first call shows 0% cached. Later calls in a session read the prefix from cache.
 
 Libraries: the model installs with `cl-repo install`. The image does not see a new install by itself, so the prompt tells it to push the install directory onto `asdf:*central-registry*` before `asdf:load-system`.
+
+## What the screen shows
+
+Each part has its own marker, so it reads without colour too. With colour (a terminal, `TERM` not `dumb`, no `NO_COLOR`, no `MICRO_THEME=plain`):
+
+| Part | Marker | Colour |
+|------|--------|--------|
+| Turn start | `── turn 3 ───` (or `── you, code ──` for a `!` line) | dim |
+| Your prompt | `> …` | bold |
+| Each model reply | `· step 2` | dim |
+| Thinking | `;; …` | dim italic |
+| Model code | as written, `;` comments dim | default |
+| What the code printed for you | `│ ` gutter | green gutter, bright text |
+| Values | `=> …` | cyan |
+| Compiler and warning text | `; …` | dim yellow |
+| Debugger | `DEBUGGER n  CONDITION: …`, then `restarts:` and `frames:` | bold red, then yellow |
+| Meter | `meter: …` | dim |
+| Harness notes | `; model call failed …`, `; the turn ended with the debugger open …` | bold magenta |
+| A `(read-line)` question | `? ` | bold |
+
+The styles are one table, `micro::*styles*`, in `src/display.lisp`. Headless stdout stays plain: it is the result.
+
+Thinking is shown and logged but kept out of `*history*`. When I replayed it to Claude as assistant text, the next call came back as a refusal.
 
 ## From Lisp
 
