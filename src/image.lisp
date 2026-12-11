@@ -39,11 +39,12 @@ with the wire reader. A debugger or an abort signals MICRO-ERROR."
 ;;; Start and bootstrap
 
 (defun bootstrap-form (system-prompt)
-  "Forms that make a new image ready: package WORK and its four variables."
+  "Forms that make a new image ready: package WORK and its five variables."
   (format nil "(cl:defpackage \"WORK\" (:use \"COMMON-LISP\"))
 (cl:defconstant work::+system+ ~a)
 (cl:defvar work::*system* work::+system+)
 (cl:defvar work::*history* cl:nil)
+(cl:defvar work::*thinking* cl:nil)
 (cl:defvar work::*timeout* ~d)
 t"
           (lisp-string system-prompt) +default-timeout+))
@@ -133,6 +134,7 @@ user."
       (error 'image-start-error :message "the image refused the bootstrap forms")))
   (setf (session-last-system session) (session-system-prompt session)
         (session-last-history session) '()
+        (session-last-thinking session) '()
         (session-last-timeout session) +default-timeout+)
   session)
 
@@ -162,9 +164,38 @@ user."
    (cl:error () :bad))
  (cl:if (cl:and (cl:boundp 'work::*timeout*) (cl:realp work::*timeout*) (cl:plusp work::*timeout*))
         (cl:ceiling (cl:* 1000 work::*timeout*))
-        :bad))"
-  "Harness form: the three state variables, each :BAD when its shape is
-wrong; history records come as (kind-name value).")
+        :bad)
+ (cl:handler-case
+     (cl:if (cl:boundp 'work::*thinking*)
+            (cl:flet ((plistp (p)
+                        (cl:and (cl:listp p) (cl:list-length p) (cl:evenp (cl:length p))
+                                (cl:loop for (k v) on p by #'cl:cddr
+                                         always (cl:and (cl:keywordp k)
+                                                        (cl:typep v '(cl:or cl:string cl:keyword
+                                                                      cl:null cl:integer)))))))
+              (cl:let ((s work::*thinking*))
+                (cl:if (cl:and (cl:listp s) (cl:list-length s)
+                               (cl:every (cl:lambda (e)
+                                           (cl:and (cl:consp e) (cl:typep (cl:car e) '(cl:integer 1))
+                                                   (cl:listp (cl:cdr e)) (cl:list-length (cl:cdr e))
+                                                   (cl:evenp (cl:length (cl:cdr e)))
+                                                   (cl:stringp (cl:getf (cl:cdr e) :provider))
+                                                   (cl:stringp (cl:getf (cl:cdr e) :model))
+                                                   (plistp (cl:getf (cl:cdr e) :item))
+                                                   (cl:keywordp (cl:getf (cl:getf (cl:cdr e) :item) :type))))
+                                         s))
+                       (cl:mapcar (cl:lambda (e)
+                                    (cl:list* (cl:car e)
+                                              :provider (cl:getf (cl:cdr e) :provider)
+                                              :model (cl:getf (cl:cdr e) :model)
+                                              :item (cl:list (cl:getf (cl:cdr e) :item))))
+                                  s)
+                       :bad)))
+            cl:nil)
+   (cl:error () :bad)))"
+  "Harness form: the four state variables, each :BAD when its shape is
+wrong; history records come as (kind-name value), thinking entries as
+(id :provider p :model m :item state).")
 
 (defun records-form (records)
   "Form text for a list of WORK records."
@@ -173,10 +204,16 @@ wrong; history records come as (kind-name value).")
                 collect (format nil "(cl:cons 'work::~a ~a)"
                                 (symbol-name (record-kind r)) (lisp-string (record-value r))))))
 
+(defun thinking-form (entries)
+  "Form text for a list of *THINKING* entries (integers, strings, keywords)."
+  (with-standard-io-syntax
+      (let ((*print-readably* t))
+        (format nil "(cl:quote ~s)" entries))))
+
 (defun read-state (session)
-  "→ (values system records timeout-seconds) from the image. A bad shape
-gives the last good value, which is put back in the image, with a note."
-  (destructuring-bind (system history timeout) (image-call session +state-form+)
+  "→ (values system records timeout-seconds thinking) from the image. A bad
+shape gives the last good value, which is put back in the image, with a note."
+  (destructuring-bind (system history timeout thinking) (image-call session +state-form+)
     (if (stringp system)
         (setf (session-last-system session) system)
         (progn
@@ -198,9 +235,17 @@ gives the last good value, which is put back in the image, with a note."
           (image-call session (format nil "(cl:setf work::*timeout* ~a)"
                                       (session-last-timeout session)))
           (note session "; *timeout* had a bad shape: put back ~a" (session-last-timeout session))))
+    (if (listp thinking)
+        (setf (session-last-thinking session) thinking)
+        (progn
+          (image-call session (format nil "(cl:defparameter work::*thinking* ~a)"
+                                      (thinking-form (session-last-thinking session))))
+          (note session "; *thinking* had a bad shape: put back the last good value (~d entries)"
+                (length (session-last-thinking session)))))
     (values (session-last-system session)
             (session-last-history session)
-            (session-last-timeout session))))
+            (session-last-timeout session)
+            (session-last-thinking session))))
 
 (defun append-records (session records)
   "Append RECORDS to the image's *history* (and the log). When *history* has
@@ -223,6 +268,27 @@ a bad shape, the last good value plus RECORDS goes back, with a note."
             (setf (session-last-history session) good)
             (note session "; *history* had a bad shape: put back the last good value (~d records)"
                   (length good)))))))
+
+(defun append-thinking (session entries)
+  "Append ENTRIES to the image's *thinking*. When it has a bad shape, the last
+good value plus ENTRIES goes back, with a note."
+  (when entries
+    (let ((ok (image-call session
+                          (format nil "(cl:progn
+  (cl:defvar work::*thinking* cl:nil)
+  (cl:let ((s work::*thinking*) (new ~a))
+    (cl:handler-case
+        (cl:if (cl:and (cl:listp s) (cl:list-length s))
+               (cl:progn (cl:setf work::*thinking* (cl:append s new)) :ok)
+               :bad)
+      (cl:error () :bad))))"
+                                  (thinking-form entries)))))
+      (let ((good (append (session-last-thinking session) entries)))
+        (unless (eq ok :ok)
+          (image-call session (format nil "(cl:setf work::*thinking* ~a)" (thinking-form good)))
+          (note session "; *thinking* had a bad shape: put back the last good value (~d entries)"
+                (length good)))
+        (setf (session-last-thinking session) good)))))
 
 (defun image-heap (session)
   "Dynamic space in use, in bytes, or NIL."

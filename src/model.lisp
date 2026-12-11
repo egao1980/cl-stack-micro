@@ -11,11 +11,19 @@
    (price :initarg :price :initform nil :reader model-price
           :documentation "(input output cache-read cache-write), USD per 1M tokens, or NIL.")
    (http-p :initarg :http-p :initform t :reader model-http-p
-           :documentation "True when calls need the stack's HTTP client bound.")))
+           :documentation "True when calls need the stack's HTTP client bound.")
+   (provider :initarg :provider :initform :openai-compat :reader model-provider
+             :documentation ":ANTHROPIC (Messages API) or :OPENAI-COMPAT (chat completions).")
+   (replay :initarg :replay :initform :native :reader model-replay
+           :documentation "How stored thinking goes back to the model: :NATIVE (Anthropic
+thinking blocks, reasoning_content on chat completions), :TEXT (the tagged
+;; lines stay in the code text) or NIL (not at all).")))
 
-(defun make-model (backend &key id settings price (http-p t))
+(defun make-model (backend &key id settings price (http-p t) (provider :openai-compat)
+                             (replay :native))
   (make-instance 'model :backend backend :id (or id (llm:backend-model backend))
-                        :settings settings :price price :http-p http-p))
+                        :settings settings :price price :http-p http-p
+                        :provider provider :replay replay))
 
 (defparameter +prices+
   '(("claude-opus-5-5" 4 20 0.2 5)
@@ -58,20 +66,36 @@ preset for local Qwen with thinking; :INSTRUCT has thinking off."
                                          :chat-template-kwargs (list :enable-thinking nil))))))
 
 (defun anthropic-settings (effort max-tokens)
-  "Adaptive thinking with a readable summary, and EFFORT."
+  "Adaptive thinking with a readable summary, and EFFORT. Replayed thinking
+blocks that fail the conversation check are dropped, not a 400."
   (llm:make-llm-settings
    :max-tokens max-tokens
-   :extra (list :thinking (ht "type" "adaptive" "display" "summarized")
+   :extra (list :thinking (ht "type" "adaptive" "display" "summarized"
+                              "block_binding" (ht "prefix_mismatch_behavior" "drop_block"))
                 :output-config (ht "effort" effort))))
+
+(defparameter +anthropic-betas+ '("thinking-binding-controls-2026-08-01")
+  "Beta for thinking.block_binding and input_transformations.")
+
+(defun replay-from-env ()
+  "MICRO_THINKING_REPLAY: on (default) | off | text."
+  (let ((v (env "MICRO_THINKING_REPLAY")))
+    (cond ((or (null v) (string-equal v "on")) :native)
+          ((string-equal v "off") nil)
+          ((string-equal v "text") :text)
+          (t (error 'model-config-error
+                    :message (format nil "MICRO_THINKING_REPLAY is on, off or text, not ~s" v))))))
 
 (defun model-from-env ()
   "The model the environment names. MICRO_BASE_URL (+ MICRO_API_KEY,
 MICRO_MODEL, MICRO_MODE thinking|instruct) is an OpenAI-compatible server;
 else ANTHROPIC_API_KEY (+ MICRO_MODEL, default claude-opus-5-5, MICRO_EFFORT,
-default high). MICRO_MAX_TOKENS caps a reply. Neither signals
+default high). MICRO_MAX_TOKENS caps a reply; MICRO_THINKING_REPLAY
+(on|off|text) says how stored thinking goes back. Neither signals
 MODEL-CONFIG-ERROR."
   (let ((base (env "MICRO_BASE_URL"))
-        (max-tokens (env-integer "MICRO_MAX_TOKENS")))
+        (max-tokens (env-integer "MICRO_MAX_TOKENS"))
+        (replay (replay-from-env)))
     (cond
       (base
        (let ((id (or (env "MICRO_MODEL")
@@ -86,16 +110,19 @@ MODEL-CONFIG-ERROR."
                       :base-url base
                       :api-key (or (env "MICRO_API_KEY") :none)
                       :default-model id)
-                     :id id :settings (openai-settings mode max-tokens))))
+                     :id id :settings (openai-settings mode max-tokens)
+                     :provider :openai-compat :replay replay)))
       ((env "ANTHROPIC_API_KEY")
        (let ((id (or (env "MICRO_MODEL") "claude-opus-5-5")))
          (make-model (llm-protocol-anthropic:make-anthropic-backend
                       :api-key (env "ANTHROPIC_API_KEY")
-                      :default-model id)
+                      :default-model id
+                      :betas +anthropic-betas+)
                      :id id
                      :settings (anthropic-settings (or (env "MICRO_EFFORT") "high")
                                                    (or max-tokens 16000))
-                     :price (price-for id))))
+                     :price (price-for id)
+                     :provider :anthropic :replay replay)))
       (t (error 'model-config-error
                 :message "no model: set ANTHROPIC_API_KEY, or MICRO_BASE_URL and MICRO_MODEL")))))
 
@@ -112,28 +139,48 @@ FTYPE warnings would land on the user's screen."
           (let ((http-protocol:*http-backend* (http-backend-async:make-async-backend)))
             (funcall thunk)))))))
 
+(defun dropped-thinking-count (response)
+  "Replayed thinking blocks the provider reports it dropped (Anthropic
+input_transformations entries of type thinking_dropped)."
+  (if (llm-protocol-anthropic:anthropic-response-p response)
+      (count "thinking_dropped"
+             (llm-protocol-anthropic:anthropic-response-input-transformations response)
+             :key (lambda (e) (getf e :type)) :test #'equal)
+      0))
+
 (defun call-model (model turns)
-  "→ (values text thinking usage) for TURNS. Signals MODEL-REPLY-ERROR when
-the response has no content at all or was cut at the token cap."
+  "→ (values text thinking-parts usage dropped) for TURNS. THINKING-PARTS are
+the response's thinking parts, in order; DROPPED counts replayed thinking
+blocks the provider dropped. Signals MODEL-REPLY-ERROR on a refusal, when the
+response has no content at all, or when it was cut at the token cap."
   (flet ((request ()
            (llm:generate (model-backend model) turns
                          :model (model-id model) :settings (model-settings model))))
     (let* ((response (if (model-http-p model) (call-with-http #'request) (request)))
-           (thinking (llm:llm-response-thinking response))
            (finish (llm:llm-response-finish-reason response)))
-      ;; llm-protocol-anthropic maps refusal and pause_turn to :STOP
-      ;; (llm-protocol-anthropic#19), so a response with no content blocks
-      ;; is the only sign of a refusal here.
+      (when (eq finish :refusal)
+        (let ((details (and (llm-protocol-anthropic:anthropic-response-p response)
+                            (llm-protocol-anthropic:anthropic-response-stop-details response))))
+          (error 'model-reply-error
+                 :finish finish
+                 :message (format nil "the model refused (~a~@[: ~a~])"
+                                  (or (getf details :category) "no category")
+                                  (getf details :explanation)))))
       (when (null (llm:llm-response-parts response))
         (error 'model-reply-error :finish finish
-                                  :message (format nil "the model returned no content (finish ~(~a~)); ~
-a safety refusal looks like this" finish)))
+                                  :message (format nil "the model returned no content (finish ~(~a~))"
+                                                   finish)))
       (when (eq finish :length)
         (error 'model-reply-error :finish finish
                                   :message "the reply was cut at the token cap (MICRO_MAX_TOKENS)"))
       (values (or (llm:llm-response-text response) "")
-              (if (and (stringp thinking) (plusp (length thinking))) thinking nil)
-              (llm:llm-response-usage response)))))
+              (remove-if-not (lambda (p)
+                               (and (llm:llm-thinking-part-p p)
+                                    (or (plusp (length (llm:llm-thinking-part-text p)))
+                                        (llm:llm-thinking-part-signature p))))
+                             (llm:llm-response-parts response))
+              (llm:llm-response-usage response)
+              (dropped-thinking-count response)))))
 
 (defun usage-cost (model usage)
   "USD for USAGE at MODEL's price, or NIL."
@@ -160,10 +207,12 @@ a safety refusal looks like this" finish)))
   ((calls :initform '() :accessor scripted-model-calls
           :documentation "The turns of each call, oldest first.")))
 
-(defun make-scripted-model (replies &key (id "scripted"))
+(defun make-scripted-model (replies &key (id "scripted") (provider :anthropic) (replay :native))
   "A model that answers with REPLIES in order, then with empty replies. A
-reply is a string, (text :thinking string), an LLM-RESPONSE used as is, or a
-function of the turns that returns one of those."
+reply is a string, (text :thinking string :signature s), an LLM-RESPONSE used
+as is, or a function of the turns that returns one of those. :THINKING may
+also be a list of strings, one thinking part each. PROVIDER says how the
+history is sent (:ANTHROPIC or :OPENAI-COMPAT)."
   (let* ((queue (copy-list replies))
          (model nil)
          (backend
@@ -177,10 +226,14 @@ function of the turns that returns one of those."
                               (r (if (functionp r) (funcall r turns) r)))
                          (if (llm:llm-response-p r)
                              r
-                             (let ((text (if (consp r) (first r) (or r "")))
-                                   (thinking (and (consp r) (getf (rest r) :thinking))))
+                             (let* ((text (if (consp r) (first r) (or r "")))
+                                    (thinking (and (consp r) (getf (rest r) :thinking)))
+                                    (signature (and (consp r) (getf (rest r) :signature))))
                                (llm:make-llm-response
-                                :parts (append (and thinking (list (llm:make-llm-thinking-part :text thinking)))
+                                :parts (append (mapcar (lambda (s)
+                                                         (llm:make-llm-thinking-part
+                                                          :text s :signature signature))
+                                                       (if (listp thinking) thinking (list thinking)))
                                                (list (llm:make-llm-text-part :text text)))
                                 :model id
                                 :finish-reason :stop
@@ -188,5 +241,6 @@ function of the turns that returns one of those."
                                         :input-tokens 100 :cache-read-tokens 900
                                         :output-tokens (max 1 (ceiling (length text) 4)))))))))))
     (setf model (make-instance 'scripted-model :backend backend :id id
-                                               :price '(4 20 0.2 5) :http-p nil))
+                                               :price '(4 20 0.2 5) :http-p nil
+                                               :provider provider :replay replay))
     model))

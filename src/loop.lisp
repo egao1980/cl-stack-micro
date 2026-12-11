@@ -225,7 +225,8 @@ it is REPL feedback."
                             :cost (and (session-cost-known session) (session-cost session))
                             :seconds seconds
                             :heap (image-heap session)
-                            :depth (session-debug-depth session)))
+                            :depth (session-debug-depth session)
+                            :dropped (and usage (session-dropped session))))
          (output (if (blank-string-p model-text) meter (format nil "~a~%~a" model-text meter)))
          (shown (if (blank-string-p display-text) meter (format nil "~a~%~a" display-text meter))))
     (append-records session (append (mapcar (lambda (a) (make-record :input a)) (take-inputs session))
@@ -247,25 +248,33 @@ it is REPL feedback."
 (defun run-step (session)
   "One model call and its evaluation. → :DONE when the reply had no forms,
 else :CONTINUE.
-The model's thinking is shown to the user and written to the log as ;;
-lines, but kept out of *HISTORY*: replaying it to Claude as assistant text
-gets the next call refused (reasoning_extraction)."
-  (let ((t0 (get-internal-real-time)))
-    (multiple-value-bind (system records timeout) (read-state session)
-      (multiple-value-bind (text thinking usage)
-          (call-model (session-model session) (records-to-turns system records))
-        (let ((cost (usage-cost (session-model session) usage)))
+The model's thinking goes into the code record as ;;@think blocks, and the
+provider's item into *THINKING*; requests are rebuilt from both
+(src/thinking.lisp), so Claude gets its signed blocks back and never the
+summary as assistant text (that got the next call refused)."
+  (let ((t0 (get-internal-real-time))
+        (model (session-model session)))
+    (multiple-value-bind (system records timeout store) (read-state session)
+      (multiple-value-bind (text thinking usage dropped)
+          (call-model model (history-turns system records store model))
+        (let ((cost (usage-cost model usage)))
           (when cost
             (incf (session-cost session) cost)
             (setf (session-cost-known session) t)))
-        (let* ((code (reply-code text nil))
-               (shown (reply-code text thinking)))
-          (when thinking
-            (log-comment session (comment-lines thinking)))
-          (multiple-value-bind (forms problems) (split-forms code)
+        (note-dropped session dropped)
+        (let* ((body (reply-code text nil))
+               (blocks (and thinking (not (blank-string-p body))
+                            (store-thinking session thinking)))
+               (code (tagged-code blocks body))
+               (shown (if blocks
+                          code
+                          (reply-code text (thinking-text thinking)))))
+          (when (and thinking (null blocks))
+            (log-comment session (comment-lines (thinking-text thinking))))
+          (multiple-value-bind (forms problems) (split-forms body)
             (cond
               ((and (null forms) (null problems))
-               (unless (blank-string-p code)
+               (unless (blank-string-p body)
                  (append-records session (list (make-record :code code))))
                (unless (blank-string-p shown)
                  (show session :code shown))
@@ -273,7 +282,7 @@ gets the next call refused (reasoning_extraction)."
               (t
                (append-records session (list (make-record :code code)))
                (show session :code shown)
-               (multiple-value-bind (model-text display-text) (eval-reply session code :timeout timeout)
+               (multiple-value-bind (model-text display-text) (eval-reply session body :timeout timeout)
                  (finish-evaluation session code model-text display-text
                                     :usage usage
                                     :seconds (/ (- (get-internal-real-time) t0)
