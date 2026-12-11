@@ -8,6 +8,12 @@
 (define-condition model-config-error (micro-error) ()
   (:documentation "No model is configured, or its settings are wrong."))
 
+(define-condition model-reply-error (micro-error)
+  ((finish :initarg :finish :initform nil :reader model-reply-error-finish))
+  (:documentation "The model call ended without a usable reply: no content
+(a refusal looks like this), or cut at the token cap. Never taken as an
+empty reply."))
+
 (define-condition image-start-error (micro-error)
   ((cause :initarg :cause :initform nil :reader image-start-error-cause))
   (:report (lambda (c s)

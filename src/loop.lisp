@@ -6,10 +6,15 @@
 
 (defun form-request (text)
   "The request for one form: printed output goes to the listener (live),
-*, ** and *** move, and the values come back as printed strings (bounded),
-themselves printed with standard syntax."
-  (format nil "(cl:setq cl:*standard-output* cl:*terminal-io* cl:*trace-output* cl:*terminal-io*)
-(cl:let ((#90417=#:values (cl:multiple-value-list (cl:progn
+compiler and warning chatter on *ERROR-OUTPUT* is kept apart, *, ** and ***
+move. → printed with standard syntax: (error-text value-string ...), the
+values printed bounded.
+*ERROR-OUTPUT* is set by the first top-level form: SBCL compiles the second
+one whole, notes included, before it runs."
+  (format nil "(cl:setq cl:*standard-output* cl:*terminal-io* cl:*trace-output* cl:*terminal-io*
+         cl:*error-output* (cl:make-string-output-stream))
+(cl:let* ((#90421=#:errors cl:*error-output*)
+          (#90417=#:values (cl:multiple-value-list (cl:progn
 ~a
 ))))
   (cl:finish-output cl:*terminal-io*)
@@ -24,7 +29,11 @@ themselves printed with standard syntax."
                                          (cl:type-of #90419#) #90420#))))
                         #90417#))))
     (cl:with-standard-io-syntax
-      (cl:let ((cl:*print-readably* cl:nil)) (cl:prin1-to-string #90418#)))))"
+      (cl:let ((cl:*print-readably* cl:nil))
+        (cl:prin1-to-string (cl:cons (cl:if (cl:typep #90421# 'cl:string-stream)
+                                             (cl:get-output-stream-string #90421#)
+                                             \"\")
+                                     #90418#))))))"
           text))
 
 (defmacro with-evaluation ((session) &body body)
@@ -67,15 +76,16 @@ where the code was. After three tries the wait goes on without interrupts."
       (if s (get-output-stream-string s) ""))))
 
 (defun classify-result (result)
-  "→ (values kind data) for what an evaluation or a resumed request gave:
-:VALUES (printed strings), :DEBUGGER state, or :ABORTED reason."
+  "→ (values kind data errors) for what an evaluation or a resumed request
+gave: :VALUES (printed strings, plus the *ERROR-OUTPUT* text as ERRORS),
+:DEBUGGER state, or :ABORTED reason."
   (cond ((typep result 'repl:debugger-state) (values :debugger result))
         ((not (typep result 'repl:eval-result)) (values :aborted (princ-to-string result)))
         ((repl:eval-result-aborted-p result) (values :aborted (repl:eval-result-reason result)))
         (t (let ((printed (first (repl:eval-result-values result))))
              (handler-case (let ((v (decode-printed printed)))
-                             (if (and (listp v) (every #'stringp v))
-                                 (values :values v)
+                             (if (and (consp v) (every #'stringp v))
+                                 (values :values (rest v) (first v))
                                  (values :values (repl:eval-result-values result))))
                (error () (values :values (repl:eval-result-values result))))))))
 
@@ -152,7 +162,8 @@ look-ups, else what the resumed request gave."
 (defun eval-reply (session code &key (timeout (session-last-timeout session)))
   "Evaluate the forms of CODE. → (values model-text display-text): the output
 for the model (printed output included, capped) and for the user (printed
-output left out: they saw it live)."
+output left out: they saw it live). Compiler and warning text goes to both:
+it is REPL feedback."
   (let ((model '()) (display '()))
     (flet ((emit (text &key printed)
              (unless (blank-string-p text)
@@ -170,7 +181,7 @@ output left out: they saw it live)."
           (with-evaluation (session)
             (loop for (form . rest) on forms
                   do (start-capture session)
-                     (multiple-value-bind (kind data)
+                     (multiple-value-bind (kind data errors)
                          (multiple-value-bind (name args)
                              (and (plusp (session-debug-depth session))
                                   (or (null (rest forms)) (not (integerp (form-value form))))
@@ -181,6 +192,8 @@ output left out: they saw it live)."
                        (let ((out (take-capture session)))
                          (write-string out printed)
                          (emit (cap-text out *output-cap*) :printed t))
+                       (when (stringp errors)
+                         (emit (cap-text (string-right-trim '(#\Newline #\Space) errors) *output-cap*)))
                        (ecase kind
                          (:values (emit (value-lines data)))
                          (:text (emit data))
@@ -233,7 +246,10 @@ output left out: they saw it live)."
 
 (defun run-step (session)
   "One model call and its evaluation. → :DONE when the reply had no forms,
-else :CONTINUE."
+else :CONTINUE.
+The model's thinking is shown to the user and written to the log as ;;
+lines, but kept out of *HISTORY*: replaying it to Claude as assistant text
+gets the next call refused (reasoning_extraction)."
   (let ((t0 (get-internal-real-time)))
     (multiple-value-bind (system records timeout) (read-state session)
       (multiple-value-bind (text thinking usage)
@@ -242,17 +258,21 @@ else :CONTINUE."
           (when cost
             (incf (session-cost session) cost)
             (setf (session-cost-known session) t)))
-        (let ((code (reply-code text thinking)))
+        (let* ((code (reply-code text nil))
+               (shown (reply-code text thinking)))
+          (when thinking
+            (log-comment session (comment-lines thinking)))
           (multiple-value-bind (forms problems) (split-forms code)
             (cond
               ((and (null forms) (null problems))
                (unless (blank-string-p code)
-                 (append-records session (list (make-record :code code)))
-                 (show session :code code))
+                 (append-records session (list (make-record :code code))))
+               (unless (blank-string-p shown)
+                 (show session :code shown))
                :done)
               (t
                (append-records session (list (make-record :code code)))
-               (show session :code code)
+               (show session :code shown)
                (multiple-value-bind (model-text display-text) (eval-reply session code :timeout timeout)
                  (finish-evaluation session code model-text display-text
                                     :usage usage
@@ -262,18 +282,28 @@ else :CONTINUE."
 
 (defun run-prompt (session text)
   "Record TEXT as input, then run the model until a reply has no forms.
-→ :DONE, or :MAX-STEPS when *MAX-STEPS* model calls were not enough."
+→ :DONE; :DEBUGGER when the turn ended with the debugger still open;
+:MAX-STEPS when *MAX-STEPS* model calls were not enough. A model call that
+gives no usable reply signals MODEL-REPLY-ERROR (logged first)."
   (append-records session (list (make-record :input text)))
-  (let ((result (loop repeat *max-steps*
-                      when (eq (run-step session) :done) return :done
-                      finally (progn
-                                (note session "; the turn stopped after ~d model calls" *max-steps*)
-                                (show session :note (format nil "; the turn stopped after ~d model calls"
-                                                            *max-steps*))
-                                (return :max-steps)))))
-    (when (and (eq result :done) (session-save-p session))
-      (save-when-idle session))
-    result))
+  (flet ((stop-note (fmt &rest args)
+           (let ((line (apply #'format nil fmt args)))
+             (log-comment session line)
+             (show session :note line))))
+    (let ((result (handler-bind ((model-reply-error
+                                   (lambda (e) (stop-note "; model call failed: ~a" e))))
+                    (loop repeat *max-steps*
+                          when (eq (run-step session) :done) return :done
+                          finally (progn
+                                    (note session "; the turn stopped after ~d model calls" *max-steps*)
+                                    (stop-note "; the turn stopped after ~d model calls" *max-steps*)
+                                    (return :max-steps))))))
+      (when (and (eq result :done) (plusp (session-debug-depth session)))
+        (stop-note "; the turn ended with the debugger open (level ~d)" (session-debug-depth session))
+        (setf result :debugger))
+      (when (and (eq result :done) (session-save-p session))
+        (save-when-idle session))
+      result)))
 
 (defun run-user-code (session code)
   "Send CODE (a ! line) straight to the image: recorded as code + output, no

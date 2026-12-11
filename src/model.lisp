@@ -110,12 +110,24 @@ MODEL-CONFIG-ERROR."
           (funcall thunk))))))
 
 (defun call-model (model turns)
-  "→ (values text thinking usage) for TURNS."
+  "→ (values text thinking usage) for TURNS. Signals MODEL-REPLY-ERROR when
+the response has no content at all or was cut at the token cap."
   (flet ((request ()
            (llm:generate (model-backend model) turns
                          :model (model-id model) :settings (model-settings model))))
     (let* ((response (if (model-http-p model) (call-with-http #'request) (request)))
-           (thinking (llm:llm-response-thinking response)))
+           (thinking (llm:llm-response-thinking response))
+           (finish (llm:llm-response-finish-reason response)))
+      ;; llm-protocol-anthropic maps refusal and pause_turn to :STOP
+      ;; (llm-protocol-anthropic#19), so a response with no content blocks
+      ;; is the only sign of a refusal here.
+      (when (null (llm:llm-response-parts response))
+        (error 'model-reply-error :finish finish
+                                  :message (format nil "the model returned no content (finish ~(~a~)); ~
+a safety refusal looks like this" finish)))
+      (when (eq finish :length)
+        (error 'model-reply-error :finish finish
+                                  :message "the reply was cut at the token cap (MICRO_MAX_TOKENS)"))
       (values (or (llm:llm-response-text response) "")
               (if (and (stringp thinking) (plusp (length thinking))) thinking nil)
               (llm:llm-response-usage response)))))
@@ -147,8 +159,8 @@ MODEL-CONFIG-ERROR."
 
 (defun make-scripted-model (replies &key (id "scripted"))
   "A model that answers with REPLIES in order, then with empty replies. A
-reply is a string, (text :thinking string), or a function of the turns that
-returns one of those."
+reply is a string, (text :thinking string), an LLM-RESPONSE used as is, or a
+function of the turns that returns one of those."
   (let* ((queue (copy-list replies))
          (model nil)
          (backend
@@ -159,17 +171,19 @@ returns one of those."
                        (setf (scripted-model-calls model)
                              (append (scripted-model-calls model) (list turns)))
                        (let* ((r (pop queue))
-                              (r (if (functionp r) (funcall r turns) r))
-                              (text (if (consp r) (first r) (or r "")))
-                              (thinking (and (consp r) (getf (rest r) :thinking))))
-                         (llm:make-llm-response
-                          :parts (append (and thinking (list (llm:make-llm-thinking-part :text thinking)))
-                                         (list (llm:make-llm-text-part :text text)))
-                          :model id
-                          :finish-reason :stop
-                          :usage (llm:make-llm-usage
-                                  :input-tokens 100 :cache-read-tokens 900
-                                  :output-tokens (max 1 (ceiling (length text) 4)))))))))
+                              (r (if (functionp r) (funcall r turns) r)))
+                         (if (llm:llm-response-p r)
+                             r
+                             (let ((text (if (consp r) (first r) (or r "")))
+                                   (thinking (and (consp r) (getf (rest r) :thinking))))
+                               (llm:make-llm-response
+                                :parts (append (and thinking (list (llm:make-llm-thinking-part :text thinking)))
+                                               (list (llm:make-llm-text-part :text text)))
+                                :model id
+                                :finish-reason :stop
+                                :usage (llm:make-llm-usage
+                                        :input-tokens 100 :cache-read-tokens 900
+                                        :output-tokens (max 1 (ceiling (length text) 4)))))))))))
     (setf model (make-instance 'scripted-model :backend backend :id id
                                                :price '(4 20 0.2 5) :http-p nil))
     model))
