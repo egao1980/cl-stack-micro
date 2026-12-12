@@ -229,13 +229,35 @@
       (ok (= 0 (micro:session-debug-depth s))))))
 
 (deftest restart-value-interactive
+  ;; cl-stack-micro#25: a restart with its own :interactive reader is invoked
+  ;; plainly: the model gets the restart's own prompt, its next reply answers it
   (let ((asked (list nil)))
     (with-test-session (s (list +interactive-scene+ "0" "(+ 40 2)") :input (asking-input asked))
       (ok (eq (micro:run-prompt s "go") :done))
       (let ((outs (output-records s)))
+        (ok (has (first outs) "0 USE-VALUE (Return a value instead) [value]") "it takes a value")
+        #+sbcl ; elsewhere the reader is not known: the harness asks (repl-protocol#49)
+        (ok (has (second outs) "; restart 0 USE-VALUE asks: Value for abc:")
+            "the restart's own prompt")
+        #+sbcl
+        (ng (has (second outs) "takes a value: reply with one Lisp form") "the harness does not ask")
         (ok (has (third outs) "=> (42 :OK)") "the value goes to the restart"))
       (ok (null (car asked)) "the restart's reader does not ask the user")
       (ok (= 0 (micro:session-debug-depth s))))))
+
+(deftest restart-value-standard-reader
+  ;; cl-stack-micro#25: SBCL's own USE-VALUE on an unbound variable reads its value
+  #-sbcl (skip "which restarts have a reader is known on SBCL only (repl-protocol#43)")
+  #+sbcl
+  (with-test-session (s (list "(list (+ 1 (symbol-value (intern \"NO-SUCH-VARIABLE\"))) :ok)"
+                              "1" "41"))
+    (ok (eq (micro:run-prompt s "go") :done))
+    (let ((outs (output-records s)))
+      (ok (has (first outs) "1 USE-VALUE"))
+      (ok (has (second outs) "; restart 1 USE-VALUE asks: Enter a form to be evaluated:")
+          "SBCL's own prompt")
+      (ok (has (third outs) "=> (42 :OK)")))
+    (ok (= 0 (micro:session-debug-depth s)))))
 
 (deftest restart-read-answered-by-model
   (let ((asked (list nil)))
@@ -282,6 +304,19 @@
       (ok (has (third outs) "1 USE-VALUE (Return a value instead) [value]") "still there")
       (ok (has (fourth outs) "takes a value") "picked again from level 2")
       (ok (has (fifth outs) "=> (42 :OK)") "the call resumes"))
+    (ok (= 0 (micro:session-debug-depth s)))))
+
+(deftest restart-value-after-abort
+  ;; cl-stack-micro#25 (repl-protocol#45): an ABORT back to level 1, then a
+  ;; value given there: the resumed call's value comes back
+  (with-test-session (s (list +parse-scene+ "0" "(error \"bad value\")" "0" "0" "(+ 40 2)"))
+    (ok (eq (micro:run-prompt s "go") :done))
+    (let ((outs (output-records s)))
+      (ok (has (third outs) "DEBUGGER 2"))
+      (ok (has (fourth outs) "DEBUGGER 1") "back to level 1")
+      (ok (has (fourth outs) "0 USE-VALUE (Return a value instead) [value]") "its restarts keep their classes")
+      (ok (has (fifth outs) "takes a value"))
+      (ok (has (sixth outs) "=> (42 :OK)") "the value comes back"))
     (ok (= 0 (micro:session-debug-depth s)))))
 
 (deftest eval-in-frame-resumes

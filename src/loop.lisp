@@ -201,14 +201,13 @@ model has not defined in WORK. Else NIL."
           (when (and name (not (work-function-p session name)))
             (values name args))))))
 
-;;; Restart values (cl-stack-micro#15). A restart that takes arguments
-;;; (RESTART-WANTS-VALUE-P) is not invoked at once: the harness asks the
-;;; model for the value, and the forms of its next reply go to the restart
-;;; through REPL-INVOKE-RESTART :ARGUMENTS. Any other restart is invoked in a
-;;; worker thread; a read its own code makes (Slynk's INVOKE-NTH-RESTART asks
-;;; through *QUERY-IO*) is answered with the model's next reply, as text.
-;;; :SOME does not say whether the restart has its own :INTERACTIVE reader
-;;; (repl-protocol#43), so those take the :ARGUMENTS way too.
+;;; Restart values (cl-stack-micro#15, #25). A restart with required
+;;; arguments and no :INTERACTIVE reader (HARNESS-ASKS-VALUE-P) is not invoked
+;;; at once: the harness asks the model for the value, and the forms of its
+;;; next reply go to the restart through REPL-INVOKE-RESTART :ARGUMENTS. Any
+;;; other restart is invoked in a worker thread; a read its own code makes
+;;; (its :INTERACTIVE reader: Slynk's INVOKE-NTH-RESTART asks through
+;;; *QUERY-IO*) is answered with the model's next reply, as text.
 
 (defparameter +cancel-answer+ "#.(cl:invoke-restart 'cl:abort)"
   "The answer that leaves a restart's read: read in the debugger's thread, it
@@ -310,30 +309,17 @@ code reads (the model's next reply answers it)."
        (setf (session-restart-call session) nil)
        (error (second event))))))
 
-(defun shown-level (session)
-  "The innermost debugger level, as last shown to the model when it is the
-same level: a level Slynk re-sends loses its RESTART-INFO-ARGUMENTS in
-repl-protocol (repl-protocol#45)."
-  (let ((state (repl:repl-debugger-state (session-connection session)))
-        (shown (session-last-debugger session)))
-    (if (and state shown
-             (eql (repl:debugger-state-level state) (repl:debugger-state-level shown))
-             (equal (repl:debugger-state-thread state) (repl:debugger-state-thread shown))
-             (equal (mapcar #'repl:restart-info-name (repl:debugger-state-restarts state))
-                    (mapcar #'repl:restart-info-name (repl:debugger-state-restarts shown))))
-        shown
-        state)))
-
 (defun invoke-restart-by-number (session index deadline)
-  "The model's reply was INDEX. A restart that takes a value waits for the
-next reply; any other is invoked. → like DEBUGGER-COMMAND-RESULT."
+  "The model's reply was INDEX. A restart whose value the harness asks for
+waits for the next reply; any other is invoked, its own reader asking through
+the model. → like DEBUGGER-COMMAND-RESULT."
   (let* ((conn (session-connection session))
-         (state (shown-level session))
+         (state (repl:repl-debugger-state conn))
          (r (and state (find index (repl:debugger-state-restarts state) :key #'repl:restart-info-index))))
     (cond ((null r)
            ;; out of range: repl-protocol says so
            (classify-result (repl:repl-invoke-restart conn index)))
-          ((restart-wants-value-p r)
+          ((harness-asks-value-p r)
            (setf (session-pending-value session) (list :arguments (restart-label r) index))
            (values :text (format nil "; restart ~a takes a value: reply with one Lisp form" (restart-label r))))
           (t (await-restart-call session (start-restart-call session index (restart-label r) deadline))))))

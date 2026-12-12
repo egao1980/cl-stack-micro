@@ -69,12 +69,15 @@ Slynk's request machinery: the user's frames end where these start."
             "(SYSTEM::%EVAL "))))
 
 (defun restart-wants-value-p (r)
-  "Whether restart R needs a value from the model: it takes arguments, and it
-is not one CLHS gives none (Slynk's ABORT takes &REST, repl-protocol#44)."
-  (and (eq (repl:restart-info-arguments r) :some)
-       (not (member (string-left-trim "*" (repl:restart-info-name r))
-                    '("ABORT" "CONTINUE" "MUFFLE-WARNING")
-                    :test #'string-equal))))
+  "Whether restart R takes a value (the [value] mark): a required parameter or
+its own :INTERACTIVE reader (repl-protocol 0.10.0)."
+  (eq (repl:restart-info-arguments r) :some))
+
+(defun harness-asks-value-p (r)
+  "Whether the harness asks the model for restart R's value itself: R takes one
+and has no :INTERACTIVE reader of its own to ask for it (cl-stack-micro#25)."
+  (and (restart-wants-value-p r)
+       (not (eq (repl:restart-info-interactive-p r) t))))
 
 (defun debugger-block (state depth)
   "The block the model sees for STATE at DEPTH pending levels."
