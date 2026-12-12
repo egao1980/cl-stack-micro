@@ -2,7 +2,7 @@
 
 A micro agent harness where the model talks to a live Common Lisp image and nothing else.
 
-**Status: alpha, 0.7.0.** The loop, the debugger, the terminal front end and saving the image work and have tests. It runs on SBCL, CCL, ECL and ABCL ([Lisps](#lisps)). Claude does most of the typing here, I steer.
+**Status: alpha, 0.8.0.** The loop, the debugger, the terminal front end and saving the image work and have tests. It runs on SBCL, CCL, ECL and ABCL ([Lisps](#lisps)). Claude does most of the typing here, I steer.
 
 I wanted to see how small a harness can get when the language already has a REPL, a debugger with restarts, and images you can save. Other small harnesses return an error as traceback text after the stack is gone. A Lisp image stops with the stack still live, so the model can fix the function and carry on from where it broke.
 
@@ -210,10 +210,11 @@ From Lisp: `(micro:with-session (s :model m :directory dir :replay :full) ...)`,
 `:full` (the default) evaluates every code record:
 
 - A record tagged `:debugger N` is a debugger reply. It runs as one when the replay is in the debugger, and is skipped when it is not.
+- [Look-ups](#look-ups) (`(arglist 'f)`, `(xref :calls 'f)`, `(find-definitions 'f)`) run as look-ups, in or out of the debugger; their answers are dropped like printed output.
 - After each record it evaluates, the replay compares its debugger level with the logged one. When they differ, that is a divergence: the replay signals `micro:replay-divergence` (a warning) and aborts the levels above the logged one. Restart `micro:stop-replay` stops the replay there, with the image as it is.
 - The warning carries the code record's text (`micro:replay-divergence-code`), the logged level (`micro:replay-divergence-logged-depth`) and the replay's level (`micro:replay-divergence-depth`). `muffle-warning` silences it; the replay goes on.
 
-`:definitions` evaluates only top-level forms whose operator is named `defun`, `defmacro`, `defgeneric`, `defmethod`, `defvar`, `defparameter`, `defconstant`, `defclass`, `defstruct`, `deftype`, `define-condition`, `defpackage`, `defsetf`, `define-compiler-macro`, `define-modify-macro`, `define-setf-expander`, `define-symbol-macro`, `define-method-combination`, `in-package` or `load` (by name, in any package). Debugger replies are skipped, and a debugger level a definition opens is aborted at once. Later definitions win, as they did in the session.
+`:definitions` evaluates only top-level forms whose operator is named `defun`, `defmacro`, `defgeneric`, `defmethod`, `defvar`, `defparameter`, `defconstant`, `defclass`, `defstruct`, `deftype`, `define-condition`, `defpackage`, `defsetf`, `define-compiler-macro`, `define-modify-macro`, `define-setf-expander`, `define-symbol-macro`, `define-method-combination`, `in-package` or `load` (by name, in any package). Debugger replies and look-ups are skipped, and a debugger level a definition opens is aborted at once. Later definitions win, as they did in the session.
 
 `replay-session` returns a plist: `:mode`, `:records` (code records in the log), `:forms` (forms evaluated), `:skipped` (forms not evaluated), `:aborted` (debugger levels the replay aborted), `:divergences`. A missing log, or one without the format 1 header, signals `micro:replay-error` (a `micro:micro-error`).
 
