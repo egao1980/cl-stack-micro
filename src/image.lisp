@@ -143,15 +143,21 @@ it from a line start. Starts the next form's count."
           (funcall hook tail))))))
 
 (defun answer-prompt (session kind prompt)
-  "Answer a question from the image through the session's input hook."
-  (let* ((hook (session-input-hook session))
-         (answer (and hook (funcall hook (or prompt "")))))
-    (when answer
-      (bt:with-lock-held ((session-lock session))
-        (push answer (session-inputs session))))
-    (if (eq kind :y-or-n-p)
-        (and answer (member (trim-blank answer) '("y" "yes") :test #'string-equal) t)
-        answer)))
+  "Answer a question from the image. A read with a prompt while a restart is
+being invoked is the restart's own (Slynk's INVOKE-NTH-RESTART asks through
+*QUERY-IO*): the model answers it in its next reply. Any other read, such as
+(read-line), whose listener prompt is empty, goes to the session's input hook."
+  (let ((call (session-restart-call session)))
+    (if (and call (eq kind :read-from-minibuffer) (not (blank-string-p prompt)))
+        (restart-call-read session call prompt)
+        (let* ((hook (session-input-hook session))
+               (answer (and hook (funcall hook (or prompt "")))))
+          (when answer
+            (bt:with-lock-held ((session-lock session))
+              (push answer (session-inputs session))))
+          (if (eq kind :y-or-n-p)
+              (and answer (member (trim-blank answer) '("y" "yes") :test #'string-equal) t)
+              answer)))))
 
 (defun image-command (session)
   (or (session-command session) repl:*default-image-command*))
@@ -396,13 +402,8 @@ good value plus ENTRIES goes back, with a note."
 
 (defun debug-levels (session)
   "Pending debugger states, innermost first."
-  ;; repl-protocol keeps them per connection but exports only the innermost
-  ;; (repl-debugger-state); filed as repl-protocol#27.
   (let ((conn (session-connection session)))
-    (if conn
-        (bt2:with-lock-held ((repl-protocol::wire-lock conn))
-          (copy-list (repl-protocol::wire-debuggers conn)))
-        '())))
+    (and conn (repl:repl-debugger-states conn))))
 
 (defun session-debug-depth (session)
   (length (debug-levels session)))

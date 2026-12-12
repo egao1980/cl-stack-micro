@@ -13,7 +13,7 @@ A reply with no forms (only comments, or nothing) ends your turn. Before you end
 
 When a form signals an error, the image stays in the debugger and you see the condition, numbered restarts and the top frames. Forms after it in that reply are not run. In the debugger:
 - any form runs as usual, so a fix is a redefinition;
-- a reply that is one integer invokes that restart;
+- a reply that is one integer invokes that restart; when the restart needs a value ([value], or it asks), your next reply is that value as a Lisp form (an empty reply leaves the restart);
 - (backtrace 0 20), (frame-locals 1), (eval-in-frame 1 \"form\"), (restart-frame 1), (return-from-frame 1 \"form\") work on the frames.
 "
                #+(or ecl abcl ccl) "On this Lisp restart-frame and return-from-frame are not available: fix the cause, then use a restart, or ABORT and run the call again."

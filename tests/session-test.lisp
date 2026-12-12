@@ -177,6 +177,122 @@
       (ok (has (second outs) "=> 0")))
     (ok (= 0 (micro:session-debug-depth s)))))
 
+;;; Restarts that take a value (cl-stack-micro#15): the model picks one by
+;;; number and supplies the value in its next reply.
+
+(defparameter +parse-scene+
+  "(defun parse (x)
+  (restart-case (parse-integer x)
+    (use-value (v) :report \"Return a value instead\" v)
+    (skip () :report \"Return NIL\" nil)))
+(list (parse \"abc\") :ok)"
+  "A restart-case USE-VALUE with a required argument and no :interactive reader.")
+
+(defparameter +interactive-scene+
+  "(defun parse2 (x)
+  (restart-case (parse-integer x)
+    (use-value (v) :report \"Return a value instead\"
+      :interactive (lambda () (format *query-io* \"Value for ~a: \" x) (finish-output *query-io*)
+                     (list (eval (read *query-io*))))
+      v)))
+(list (parse2 \"abc\") :ok)"
+  "A USE-VALUE with its own :interactive reader.")
+
+(defparameter +reading-restart-scene+
+  "(defun ask-scene ()
+  (block b
+    (restart-bind ((ask-me (lambda ()
+                             (format *query-io* \"Number please: \") (finish-output *query-io*)
+                             (return-from b (list (eval (read *query-io*)) :ok)))
+                           :report-function (lambda (s) (write-string \"Ask for a number\" s))))
+      (error \"need a number\"))))
+(ask-scene)"
+  "A restart that takes no arguments and reads from *QUERY-IO* itself.")
+
+(defun asking-input (box)
+  "An input hook that records each prompt in (car BOX) and answers 7."
+  (lambda (prompt) (push prompt (car box)) "7"))
+
+(deftest restart-value-by-number
+  (let ((asked (list nil)))
+    (with-test-session (s (list +parse-scene+ "0" "(+ 40 2)") :model m :input (asking-input asked))
+      (ok (eq (micro:run-prompt s "go") :done))
+      (let ((outs (output-records s)))
+        (ok (has (first outs) "0 USE-VALUE (Return a value instead) [value]")
+            "the restart line says it takes a value")
+        (ok (has (first outs) "1 SKIP (Return NIL) ") "SKIP takes none")
+        (ng (has (first outs) "(Return to SLY's top level.) [value]") "ABORT takes none")
+        (ok (has (second outs) "; restart 0 USE-VALUE takes a value: reply with one Lisp form")
+            "the harness asks for the value")
+        (ok (has (third outs) "=> (42 :OK)") "the resumed call's value comes back"))
+      (ok (null (car asked)) "the user was not asked")
+      (ok (= 0 (micro:session-debug-depth s))))))
+
+(deftest restart-value-interactive
+  (let ((asked (list nil)))
+    (with-test-session (s (list +interactive-scene+ "0" "(+ 40 2)") :input (asking-input asked))
+      (ok (eq (micro:run-prompt s "go") :done))
+      (let ((outs (output-records s)))
+        (ok (has (third outs) "=> (42 :OK)") "the value goes to the restart"))
+      (ok (null (car asked)) "the restart's reader does not ask the user")
+      (ok (= 0 (micro:session-debug-depth s))))))
+
+(deftest restart-read-answered-by-model
+  (let ((asked (list nil)))
+    (with-test-session (s (list +reading-restart-scene+ "0" "(+ 40 2)") :input (asking-input asked))
+      (ok (eq (micro:run-prompt s "go") :done))
+      (let ((outs (output-records s)))
+        (ok (has (first outs) "0 ASK-ME (Ask for a number) "))
+        (ok (has (second outs) "; restart 0 ASK-ME asks: Number please:")
+            "the restart's own prompt")
+        (ok (has (third outs) "=> (42 :OK)") "the reply was the answer"))
+      (ok (null (car asked)) "the user was not asked")
+      (ok (= 0 (micro:session-debug-depth s))))))
+
+(deftest restart-then-read-line-asks-user
+  (let ((asked (list nil)))
+    (with-test-session (s (list "(restart-case (error \"boom\") (ask () :report \"Ask the user\" (list (read-line) :ok)))"
+                                "0")
+                          :input (asking-input asked))
+      (micro:run-prompt s "go")
+      (ok (has (second (output-records s)) "=> (\"7\" :OK)"))
+      (ok (= 1 (length (car asked))) "a (read-line) in the resumed code asks the user"))))
+
+(deftest restart-value-empty-reply
+  (testing "harness-asked value"
+    (with-test-session (s (list +parse-scene+ "0" "" "1") :model m)
+      (ok (eq (micro:run-prompt s "go") :debugger) "the empty reply ends the turn")
+      (ok (= 1 (micro:session-debug-depth s)) "same debugger level")
+      (ok (eq (micro:run-prompt s "skip it") :done))
+      (ok (has (last-output s) "restart 0 USE-VALUE not invoked")
+          "the next output record says the restart was left")
+      (ok (has (last-output s) "=> (NIL :OK)") "the level was still there")))
+  (testing "restart's own read"
+    (with-test-session (s (list +reading-restart-scene+ "0" ""))
+      (ok (eq (micro:run-prompt s "go") :debugger))
+      (ok (= 1 (micro:session-debug-depth s)) "back to the same level")
+      (ok (has (micro:run-user-code s "(+ 1 1)") "=> 2") "the image still answers"))))
+
+(deftest restart-value-error
+  (with-test-session (s (list +parse-scene+ "0" "(error \"bad value\")" "1" "(+ 40 2)"))
+    (ok (eq (micro:run-prompt s "go") :done))
+    (let ((outs (output-records s)))
+      (ok (has (third outs) "bad value") "the error is shown")
+      (ok (has (third outs) "DEBUGGER 2") "one level deeper; USE-VALUE not invoked")
+      (ok (has (third outs) "1 USE-VALUE (Return a value instead) [value]") "still there")
+      (ok (has (fourth outs) "takes a value") "picked again from level 2")
+      (ok (has (fifth outs) "=> (42 :OK)") "the call resumes"))
+    (ok (= 0 (micro:session-debug-depth s)))))
+
+(deftest eval-in-frame-resumes
+  #+(or ecl abcl) (skip "eval-in-frame runs a copy of the locals here (cl-stack-micro#9)")
+  #-(or ecl abcl)
+  (with-test-session (s (list +parse-scene+ "(eval-in-frame 0 \"(invoke-restart 'use-value 42)\")"))
+    (micro:run-prompt s "go")
+    (ok (has (second (output-records s)) "=> (42 :OK)")
+        "the resumed call's value comes back (cl-stack-micro#15)")
+    (ok (= 0 (micro:session-debug-depth s)))))
+
 (deftest debugger-lookups
   ;; ECL: Slynk's own debugger frames come first (5 of them; the block hides
   ;; them, the indices stay) and frames show no arguments. ABCL:
