@@ -249,11 +249,25 @@ code reads (the model's next reply answers it)."
        (setf (session-restart-call session) nil)
        (error (second event))))))
 
+(defun shown-level (session)
+  "The innermost debugger level, as last shown to the model when it is the
+same level: a level Slynk re-sends loses its RESTART-INFO-ARGUMENTS in
+repl-protocol (repl-protocol#45)."
+  (let ((state (repl:repl-debugger-state (session-connection session)))
+        (shown (session-last-debugger session)))
+    (if (and state shown
+             (eql (repl:debugger-state-level state) (repl:debugger-state-level shown))
+             (equal (repl:debugger-state-thread state) (repl:debugger-state-thread shown))
+             (equal (mapcar #'repl:restart-info-name (repl:debugger-state-restarts state))
+                    (mapcar #'repl:restart-info-name (repl:debugger-state-restarts shown))))
+        shown
+        state)))
+
 (defun invoke-restart-by-number (session index deadline)
   "The model's reply was INDEX. A restart that takes a value waits for the
 next reply; any other is invoked. → like DEBUGGER-COMMAND-RESULT."
   (let* ((conn (session-connection session))
-         (state (repl:repl-debugger-state conn))
+         (state (shown-level session))
          (r (and state (find index (repl:debugger-state-restarts state) :key #'repl:restart-info-index))))
     (cond ((null r)
            ;; out of range: repl-protocol says so
@@ -387,7 +401,9 @@ given to the restart instead of evaluated at top level."
                         t)
                        (:debugger
                         (let ((depth (session-debug-depth session)))
-                          (emit (debugger-block data depth))
+                          (progn
+                            (setf (session-last-debugger session) data)
+                            (emit (debugger-block data depth)))
                           (when rest
                             (emit (format nil "; ~d form~:p after it not run" (length rest))))
                           (when (> depth *max-debug-depth*)

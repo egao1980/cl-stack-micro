@@ -274,10 +274,15 @@
       (ok (has (micro:run-user-code s "(+ 1 1)") "=> 2") "the image still answers"))))
 
 (deftest restart-value-error
-  (with-test-session (s (list +parse-scene+ "0" "(error \"bad value\")"))
-    (ok (eq (micro:run-prompt s "go") :debugger))
-    (ok (has (third (output-records s)) "bad value") "the error is shown")
-    (ok (= 2 (micro:session-debug-depth s)) "one level deeper; USE-VALUE not invoked")))
+  (with-test-session (s (list +parse-scene+ "0" "(error \"bad value\")" "1" "(+ 40 2)"))
+    (ok (eq (micro:run-prompt s "go") :done))
+    (let ((outs (output-records s)))
+      (ok (has (third outs) "bad value") "the error is shown")
+      (ok (has (third outs) "DEBUGGER 2") "one level deeper; USE-VALUE not invoked")
+      (ok (has (third outs) "1 USE-VALUE (Return a value instead) [value]") "still there")
+      (ok (has (fourth outs) "takes a value") "picked again from level 2")
+      (ok (has (fifth outs) "=> (42 :OK)") "the call resumes"))
+    (ok (= 0 (micro:session-debug-depth s)))))
 
 (deftest eval-in-frame-resumes
   #+(or ecl abcl) (skip "eval-in-frame runs a copy of the locals here (cl-stack-micro#9)")

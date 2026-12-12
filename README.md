@@ -72,6 +72,9 @@ frames:   0 (PARSE-DATE "2026-13-01") 1 (PARSE-RECORD …) 2 (LOAD-BATCH …)
 
 - Any form is evaluated as usual, so a fix is a redefinition.
 - A lone integer picks that restart.
+- A restart that needs a value is marked `[value]`. Picked by number, it is not invoked yet: the output says `; restart 0 USE-VALUE takes a value: reply with one Lisp form`, and the model's next reply is that form. Its value goes to the restart, and the resumed call's values come back as `=> …`.
+- A restart that reads its value itself (an `:interactive` reader, or code reading `*query-io*`) shows its own prompt, `; restart 0 ASK-ME asks: Number please:`. The model's next reply is the answer. A `(read-line)` in user code still asks the user.
+- An empty reply leaves the restart: the debugger level stays as it was. An error in the value form opens one level deeper.
 - Frame work uses the protocol's own operations by name: `(backtrace 0 20)`, `(frame-locals 1)`, `(eval-in-frame 1 "…")`, `(restart-frame 1)`, `(return-from-frame 1 "…")`.
 - A timeout is an interrupt, so the model lands in the debugger where the code was stuck.
 

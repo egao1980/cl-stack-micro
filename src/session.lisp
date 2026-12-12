@@ -62,6 +62,8 @@ is a note and the last part. NIL shows all. A new session's default.")
    (pending-value :initform nil :accessor session-pending-value
                   :documentation "What the model's next reply answers: (:ARGUMENTS label index),
 (:READ label call) or NIL.")
+   (last-debugger :initform nil :accessor session-last-debugger
+                  :documentation "The last debugger state shown to the model.")
    (display-cap :initarg :display-cap :initform *display-cap* :accessor session-display-cap
                 :documentation "Characters of one form's printed output the output hook gets, or NIL.")
    (display-shown :initform 0 :accessor session-display-shown
