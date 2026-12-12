@@ -97,13 +97,8 @@ else in a new request thread."
   (let ((conn (session-connection session)))
     (with-timeout-interrupts ()
       (classify-result
-       (if thread
-           ;; repl-protocol has no thread option on REPL-EVAL
-           (repl-protocol::call-with-result
-            conn (list (repl-protocol::wsym "COMMON-LISP" "PROGN")
-                       (repl-protocol::with-buffer-syntax-form conn (repl-protocol::eval-form conn (form-request text))))
-            #'repl-protocol::parse-eval-values :package "WORK" :thread thread :timeout (remaining deadline))
-           (repl:repl-eval conn (form-request text) :package "WORK" :timeout (remaining deadline)))))))
+       (repl:repl-eval conn (form-request text) :package "WORK" :thread thread
+                                                :timeout (remaining deadline))))))
 
 (defun follow-resumed (session thunk deadline)
   "Run THUNK (a restart-frame or return-from-frame) on the innermost level,
