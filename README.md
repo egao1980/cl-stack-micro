@@ -97,8 +97,8 @@ The image is the harness's own Lisp.
 | Lisp | Tests | Debugger | Save |
 |------|-------|----------|------|
 | SBCL | all | all | yes |
-| CCL 1.14 | all | no `restart-frame` on ARM64 | yes |
-| ECL 26.5.5 | 3 skipped | no `restart-frame`, `eval-in-frame` | no |
+| CCL 1.14 | 1 skipped | no `restart-frame` | yes |
+| ECL 26.5.5 | 4 skipped | no `restart-frame`, `eval-in-frame` | no |
 | ABCL 1.9.3 | 4 skipped | no `restart-frame`, `eval-in-frame` | no |
 
 Debugger gaps are Slynk's ([#9](https://github.com/egao1980/cl-stack-micro/issues/9)). ECL shows no heap; ABCL talks HTTP through `java.net.http`, and Ctrl-C ends it.

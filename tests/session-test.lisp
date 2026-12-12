@@ -148,8 +148,8 @@
          (skip "ECL: Slynk's ECL backend has no restart-frame"))
         ((member :abcl *features*)
          (skip "ABCL: Slynk's ABCL backend has no restart-frame"))
-        ((and (member :ccl *features*) (search "ARM" (string-upcase (machine-type))))
-         (skip "CCL on ARM64: APPLY-IN-FRAME isn't implemented, so no restart-frame"))
+        ((member :ccl *features*)
+         (skip "CCL: %APPLY-IN-FRAME is bitrotted on x86-64, missing on ARM64, so no restart-frame (cl-stack-micro#9)"))
         (t
          (with-test-session (s (list +batch-scene+
                                      "(defun parse-record (r) (if (eq r :bad) :fixed r))"
