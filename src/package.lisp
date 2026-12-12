@@ -54,6 +54,13 @@
    #:image-system
    #:save-session
    #:resume-session
+   #:replay-session
+   #:replay-error
+   #:replay-divergence
+   #:replay-divergence-code
+   #:replay-divergence-logged-depth
+   #:replay-divergence-depth
+   #:stop-replay
    #:+system-prompt+
    #:*max-steps*
    #:*max-debug-depth*

@@ -67,6 +67,7 @@
   :components ((:file "package")
                (:file "unit-test")
                (:file "session-test")
+               (:file "replay-test")
                (:file "thinking-test")
                (:file "native-test"))
   :perform (test-op (o c)
