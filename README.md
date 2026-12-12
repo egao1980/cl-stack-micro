@@ -86,8 +86,8 @@ Three forms go to repl-protocol instead of the image, in or out of the debugger:
 | Form | Operation | Answer |
 |------|-----------|--------|
 | `(arglist 'f)` | `repl-arglist` | The lambda list: `(HELPER X)` |
-| `(xref :calls 'f)` | `repl-xref` | One caller per line, with its file and line. Types: `:calls` `:references` `:binds` `:sets` `:macroexpands` `:specializes` |
-| `(find-definitions 'f)` | `repl-find-definitions` | One definition per line, with its file and line |
+| `(xref :calls 'f)` | `repl-xref` | One caller per line, with its file and line (or character position, [repl-protocol#47](https://github.com/egao1980/repl-protocol/issues/47)). Types: `:calls` `:references` `:binds` `:sets` `:macroexpands` `:specializes` |
+| `(find-definitions 'f)` | `repl-find-definitions` | One definition per line, with its file and line, or `; …` when it has no source file |
 
 - The answer goes to the model alone, as output after the form, cut to `*value-cap*`. Nothing reaches the user's screen.
 - Arguments are literals: a quoted symbol or a string, and a keyword for the xref type. Names are read in `WORK`; `'cl:mapcar` names another package. Any other shape (`(arglist #'f)`, `(arglist name)`) is ordinary code.

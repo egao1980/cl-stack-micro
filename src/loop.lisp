@@ -143,11 +143,17 @@ values, read and run in the debugger's thread. Copies, like CCL's own."
 ;;; Look-ups (cl-stack-micro#21)
 
 (defun xref-entry-line (entry)
-  "One line for ENTRY: its name, then where it is defined, or why not."
+  "One line for ENTRY: its name, then where it is defined (file and line, or
+file and character position), or why not."
   (let ((name (shorten (repl:xref-entry-name entry) 200))
         (l (repl:xref-entry-location entry)))
     (cond ((and (typep l 'repl:source-location) (repl:source-location-file l))
-           (format nil "~a  ~a~@[:~d~]" name (repl:source-location-file l) (repl:source-location-line l)))
+           (let ((file (repl:source-location-file l))
+                 (line (repl:source-location-line l))
+                 (position (repl:source-location-position l)))
+             (cond (line (format nil "~a  ~a:~d" name file line))
+                   (position (format nil "~a  ~a (char ~d)" name file position))
+                   (t (format nil "~a  ~a" name file)))))
           ((and (typep l 'repl:source-location) (repl:source-location-error l))
            (format nil "~a  ; ~a" name (shorten (repl:source-location-error l) 200)))
           (t name))))
