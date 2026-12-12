@@ -23,7 +23,8 @@ session directory."
   session)
 
 (defun close-session (session)
-  (stop-image session))
+  (unwind-protect (stop-image session)
+    (close-model (session-model session))))
 
 (defmacro with-session ((var &rest args &key resume &allow-other-keys) &body body)
   "Bind VAR to a started session (MAKE-SESSION ARGS) and close it after BODY."

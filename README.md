@@ -2,7 +2,7 @@
 
 A micro agent harness where the model talks to a live Common Lisp image and nothing else.
 
-**Status: alpha, 0.3.0.** The loop, the debugger, the terminal front end and saving the image work and have tests. It runs on SBCL, CCL, ECL and ABCL ([Lisps](#lisps)). Claude does most of the typing here, I steer.
+**Status: alpha, 0.4.0.** The loop, the debugger, the terminal front end and saving the image work and have tests. It runs on SBCL, CCL, ECL and ABCL ([Lisps](#lisps)). Claude does most of the typing here, I steer.
 
 I wanted to see how small a harness can get when the language already has a REPL, a debugger with restarts, and images you can save. Other small harnesses return an error as traceback text after the stack is gone. A Lisp image stops with the stack still live, so the model can fix the function and carry on from where it broke.
 
@@ -131,11 +131,34 @@ The model comes from the environment:
 |----------|------|
 | `ANTHROPIC_API_KEY` | Claude. Model `claude-opus-5-5` unless `MICRO_MODEL` says otherwise. Adaptive thinking with summaries, prompt caching on. |
 | `MICRO_EFFORT` | Claude effort, default `high`. |
-| `MICRO_BASE_URL`, `MICRO_API_KEY`, `MICRO_MODEL` | Any OpenAI-compatible server instead. Takes precedence over the Claude key. |
-| `MICRO_MODE` | For that server: `thinking` (default; temperature 1.0, top_p 0.95, top_k 20) or `instruct` (temperature 0.7, top_p 0.8, presence_penalty 1.5, thinking off). |
+| `MICRO_BASE_URL`, `MICRO_API_KEY`, `MICRO_MODEL` | Any OpenAI-compatible server instead (vLLM, llama-server, ...). Takes precedence over the Claude key. |
+| `MICRO_BACKEND` | `llama-cpp` or `vllm-cpp`: an engine in the harness process, no server. Takes precedence over both. See [In-process engines](#in-process-engines). |
+| `MICRO_MODE` | For that server or engine: `thinking` (default; temperature 1.0, top_p 0.95, top_k 20) or `instruct` (temperature 0.7, top_p 0.8, presence_penalty 1.5, thinking off). |
 | `MICRO_MAX_TOKENS` | Reply cap, default 16000. |
 | `MICRO_THINKING_REPLAY` | `on` (default), `off`, or `text` (OpenAI-compatible server only: reasoning as `;;` lines in the text). |
 | `MICRO_THEME` | `plain` turns colour off. `NO_COLOR` does too. |
+
+### In-process engines
+
+`MICRO_BACKEND` runs the model inside the harness's own Lisp through [llm-backend-llama-cpp](https://github.com/egao1980/llm-backend-llama-cpp) or [llm-backend-vllm-cpp](https://github.com/egao1980/llm-backend-vllm-cpp). Each comes in a secondary system, `cl-stack-micro/llama-cpp` or `cl-stack-micro/vllm-cpp`. `cl-repo sync` in a checkout installs both. Only the one `MICRO_BACKEND` names is loaded, so no other run loads a native library. The engine loads on the first model call and is freed when the session ends. The image that runs the code is a separate process, as always.
+
+| Variable | What |
+|----------|------|
+| `MICRO_MODEL_PATH` | A GGUF file (llama-cpp) or a model directory (vllm-cpp). `LLAMA_MODEL_PATH` / `VLLM_MODEL_PATH` work too. |
+| `MICRO_MODEL` | The id shown and logged. Default: the file or directory name. |
+| `MICRO_CTX` | Context in tokens. llama.cpp `n_ctx`, default 32768 (the backend's own 2048 is too small). vllm.cpp `max_model_len`, default the engine's. |
+| `MICRO_KV_CACHE_BYTES` | vllm.cpp KV pool. Needed when `MICRO_CTX` is over 8192: the default pool holds 8192 tokens. |
+| `MICRO_REASONING_PARSER` | vllm.cpp reasoning parser. Default `qwen3` in thinking mode, none in instruct; `none` turns it off. |
+
+`MICRO_MODE`, `MICRO_MAX_TOKENS` and `MICRO_THINKING_REPLAY` work as for a server. Without `MICRO_MAX_TOKENS` a reply may run to the end of the context. vllm.cpp runs with prefix caching on, and `VLLM_DEVICE` picks its device. llama.cpp reads only temperature and max tokens from the preset; top-p, top-k and the penalties are ignored. Its chat template is the GGUF's own. A Qwen-style template that opens `<think>` gives thinking parts, and `chat_template_kwargs` (instruct mode's `enable_thinking: false`) reaches it.
+
+```
+MICRO_BACKEND=llama-cpp MICRO_MODEL_PATH=~/models/Qwen3-8B-Q4_K_M.gguf MICRO_CTX=32768 bin/micro
+```
+
+A small model gets the loop running but not the protocol. A 2B Qwen answers in prose and markdown, and every reply is a reader error.
+
+The meter shows the context size for llama.cpp, and for vllm.cpp when `MICRO_CTX` is set. It shows no cost for either.
 
 A run, headless, with Claude Opus 5.5:
 

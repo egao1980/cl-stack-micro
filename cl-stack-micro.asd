@@ -1,5 +1,5 @@
 (defsystem "cl-stack-micro"
-  :version "0.3.1"
+  :version "0.4.0"
   :description "Micro agent harness on a live Lisp image: the model's whole reply is Lisp, evaluated over Slynk, with the debugger, history and system prompt as plain image state"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -35,6 +35,7 @@
                (:file "session")
                (:file "image")
                (:file "model")
+               (:file "native")
                (:file "thinking")
                (:file "render")
                (:file "display")
@@ -44,6 +45,17 @@
                (:file "cli"))
   :in-order-to ((test-op (test-op "cl-stack-micro/tests"))))
 
+;;; In-process engines. MICRO_BACKEND loads one of these at run time; a
+;;; checkout's `cl-repo sync` installs both (it walks every secondary system).
+
+(defsystem "cl-stack-micro/llama-cpp"
+  :description "cl-stack-micro on llama.cpp in process (MICRO_BACKEND=llama-cpp)"
+  :depends-on ("cl-stack-micro" (:version "llm-backend-llama-cpp" "0.4.0")))
+
+(defsystem "cl-stack-micro/vllm-cpp"
+  :description "cl-stack-micro on vllm.cpp in process (MICRO_BACKEND=vllm-cpp)"
+  :depends-on ("cl-stack-micro" (:version "llm-backend-vllm-cpp" "0.4.2")))
+
 (defsystem "cl-stack-micro/tests"
   :depends-on ("cl-stack-micro" "rove")
   :pathname "tests"
@@ -51,7 +63,8 @@
   :components ((:file "package")
                (:file "unit-test")
                (:file "session-test")
-               (:file "thinking-test"))
+               (:file "thinking-test")
+               (:file "native-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))
