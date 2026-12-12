@@ -41,7 +41,9 @@ with the wire reader. A debugger or an abort signals MICRO-ERROR."
 (defun bootstrap-form (system-prompt)
   "Forms that make a new image ready: package WORK and its variables, and
 bounded CL print variables. Slynk's printer (eval-in-frame) is made to follow
-the image's print variables; long strings are cut by *VALUE-CAP* instead."
+the image's print variables; long strings are cut by *VALUE-CAP* instead.
+CCL binds the print variables afresh in every thread, so there each Slynk
+worker starts with the bounded values and a SETF lasts for its form."
   (format nil "(cl:defpackage \"WORK\" (:use \"COMMON-LISP\"))
 (cl:defconstant work::+system+ ~a)
 (cl:defvar work::*system* work::+system+)
@@ -51,6 +53,9 @@ the image's print variables; long strings are cut by *VALUE-CAP* instead."
 (cl:defvar work::*value-cap* ~d)
 (cl:defvar work::*output-cap* ~d)
 (cl:setf cl:*print-length* 100 cl:*print-level* 8 cl:*print-circle* cl:t)
+#+ccl (cl:setf slynk:*default-worker-thread-bindings*
+               (cl:append '((cl:*print-length* . 100) (cl:*print-level* . 8) (cl:*print-circle* . cl:t))
+                          slynk:*default-worker-thread-bindings*))
 (cl:setf slynk:*slynk-pprint-bindings*
          (cl:cons (cl:cons 'slynk:*string-elision-length* cl:nil)
                   (cl:remove-if (cl:lambda (b)

@@ -107,7 +107,7 @@ The image is the harness's own Lisp.
 | ECL 26.5.5 | 2 skipped | same; `eval-in-frame` on copies of the locals | no |
 | ABCL 1.9.3 | 2 skipped | same; `eval-in-frame` on copies of the locals | no |
 
-Debugger gaps are Slynk's ([#9](https://github.com/egao1980/cl-stack-micro/issues/9)); a missing operation answers "not supported on …" and the debugger stays open. ECL shows no heap; ABCL talks HTTP through `java.net.http`, and Ctrl-C ends it.
+Debugger gaps are Slynk's ([#9](https://github.com/egao1980/cl-stack-micro/issues/9)); a missing operation answers "not supported on …" and the debugger stays open. ECL shows no heap; ABCL talks HTTP through `java.net.http`, and Ctrl-C ends it. CCL binds the print variables afresh in every thread: each form starts with the bounded values, and a `setf` of one lasts for that form.
 
 ## Saving
 
