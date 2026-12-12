@@ -74,6 +74,10 @@ is a note and the last part. NIL shows all. A new session's default.")
                  :documentation "The last of the held-back output, shown when the form ends.")
    (display-open-line :initform nil :accessor session-display-open-line
                       :documentation "True when the shown output ends mid-line.")
+   (replaying :initform nil :accessor session-replaying
+              :documentation "True while REPLAY-SESSION runs: (read-line) answers come from REPLAY-ANSWERS.")
+   (replay-answers :initform '() :accessor session-replay-answers
+                   :documentation "Recorded answers for the code record being replayed, in order.")
    ;; hooks
    (output-hook :initarg :output-hook :initform nil :accessor session-output-hook
                 :documentation "(lambda (text)): printed output from the image, as it arrives.")
@@ -122,25 +126,49 @@ KIND is :INPUT, :CODE, :OUTPUT or :NOTE.")
   (let ((hook (session-display-hook session)))
     (when hook (funcall hook kind text))))
 
-;;; The text log: a .lisp file per session. Code is code; input and output
-;;; are comments.
+;;; The text log: one .lisp file per session, format 1 (README "After a
+;;; crash"). A header, then each record behind a tag line, ;;@ and its kind
+;;; and a keyword plist of marks; the text is written losslessly so the
+;;; replay (src/replay.lisp) reads every record back as it was.
 
-(defun log-record (session record)
-  (let ((path (session-log-path session)))
+(defparameter +log-header+
+  '(";;;; cl-stack-micro session log, format 1"
+    "(cl:defpackage \"WORK\" (:use \"COMMON-LISP\"))"
+    "(cl:in-package \"WORK\")")
+  "First lines of a format 1 log, written with the first record.")
+
+(defparameter +log-kinds+
+  '((:input ";; > ") (:code nil) (:output ";; ") (:note ";; "))
+  "Tag kind → prefix of its body lines (NIL: written as is). Shared by the
+writer and the reader. A code line that starts with a tag of one of these
+kinds would split its record: a format 1 limit.")
+
+(defun write-log-entry (session kind text marks)
+  "Append one tagged record to SESSION's log; the header first when the file
+is new or empty. TEXT is kept as it is: n newlines give n+1 body lines."
+  (let ((path (session-log-path session))
+        (prefix (second (assoc kind +log-kinds+))))
     (ensure-directories-exist path)
     (with-open-file (out path :direction :output :if-exists :append
                               :if-does-not-exist :create :external-format :utf-8)
-      (ecase (record-kind record)
-        (:input (write-string (comment-lines (record-value record) :prefix ";; > ") out))
-        (:code (write-line (record-value record) out))
-        (:output (write-string (comment-lines (record-value record) :prefix ";; ") out)))
+      (when (zerop (file-length out))
+        (format out "~{~a~%~}~%" +log-header+))
+      (with-standard-io-syntax
+          (let ((*print-case* :downcase))
+            (format out ";;@~(~a~)~{ ~s~}~%" kind marks)))
+      (if prefix
+          (dolist (line (uiop:split-string text :separator '(#\Newline)))
+            (write-line (if (string= line "")
+                            (string-right-trim " " prefix)
+                            (concatenate 'string prefix line))
+                        out))
+          (write-line text out))
       (terpri out))))
 
+(defun log-record (session record &optional marks)
+  "Append RECORD to the log, its tag carrying MARKS (a keyword plist)."
+  (write-log-entry session (record-kind record) (record-value record) marks))
+
 (defun log-comment (session text)
-  "Write TEXT (already ; lines) to the session log, outside *HISTORY*."
-  (let ((path (session-log-path session)))
-    (ensure-directories-exist path)
-    (with-open-file (out path :direction :output :if-exists :append
-                              :if-does-not-exist :create :external-format :utf-8)
-      (write-string text out)
-      (fresh-line out))))
+  "Write TEXT to the session log as a ;;@note record, outside *HISTORY*."
+  (write-log-entry session :note (string-right-trim '(#\Newline) text) '()))
