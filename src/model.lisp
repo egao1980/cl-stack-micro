@@ -14,16 +14,30 @@
            :documentation "True when calls need the stack's HTTP client bound.")
    (provider :initarg :provider :initform :openai-compat :reader model-provider
              :documentation ":ANTHROPIC (Messages API) or :OPENAI-COMPAT (chat completions).")
+   (window :initarg :window :initform nil :reader model-window-tokens
+           :documentation "Context window in tokens when the model knows it
+itself (an in-process engine's context size), else NIL: ask the backend.")
+   (closer :initarg :closer :initform nil :reader model-closer
+           :documentation "A function of the backend that frees it (an
+in-process engine), or NIL.")
    (replay :initarg :replay :initform :native :reader model-replay
            :documentation "How stored thinking goes back to the model: :NATIVE (Anthropic
 thinking blocks, reasoning_content on chat completions), :TEXT (the tagged
 ;; lines stay in the code text) or NIL (not at all).")))
 
 (defun make-model (backend &key id settings price (http-p t) (provider :openai-compat)
-                             (replay :native))
+                             (replay :native) window closer)
   (make-instance 'model :backend backend :id (or id (llm:backend-model backend))
                         :settings settings :price price :http-p http-p
-                        :provider provider :replay replay))
+                        :provider provider :replay replay
+                        :window window :closer closer))
+
+(defun close-model (model)
+  "Free MODEL's backend when it holds an in-process engine. Safe to call twice."
+  (let ((closer (and model (model-closer model))))
+    (when closer
+      (funcall closer (model-backend model))))
+  model)
 
 (defparameter +prices+
   '(("claude-opus-5-5" 4 20 0.2 5)
@@ -86,8 +100,17 @@ blocks that fail the conversation check are dropped, not a 400."
           (t (error 'model-config-error
                     :message (format nil "MICRO_THINKING_REPLAY is on, off or text, not ~s" v))))))
 
+(defun mode-from-env ()
+  "MICRO_MODE: thinking (default) | instruct."
+  (let ((m (env "MICRO_MODE")))
+    (cond ((or (null m) (string-equal m "thinking")) :thinking)
+          ((string-equal m "instruct") :instruct)
+          (t (error 'model-config-error
+                    :message (format nil "MICRO_MODE is thinking or instruct, not ~s" m))))))
+
 (defun model-from-env ()
-  "The model the environment names. MICRO_BASE_URL (+ MICRO_API_KEY,
+  "The model the environment names. MICRO_BACKEND (llama-cpp | vllm-cpp) is
+an in-process engine (NATIVE-MODEL-FROM-ENV); else MICRO_BASE_URL (+ MICRO_API_KEY,
 MICRO_MODEL, MICRO_MODE thinking|instruct) is an OpenAI-compatible server;
 else ANTHROPIC_API_KEY (+ MICRO_MODEL, default claude-opus-5-5, MICRO_EFFORT,
 default high). MICRO_MAX_TOKENS caps a reply; MICRO_THINKING_REPLAY
@@ -97,15 +120,13 @@ MODEL-CONFIG-ERROR."
         (max-tokens (env-integer "MICRO_MAX_TOKENS"))
         (replay (replay-from-env)))
     (cond
+      ((env "MICRO_BACKEND")
+       (native-model-from-env max-tokens replay))
       (base
        (let ((id (or (env "MICRO_MODEL")
                      (error 'model-config-error
                             :message "MICRO_BASE_URL needs MICRO_MODEL (the model id on that server)")))
-             (mode (let ((m (env "MICRO_MODE")))
-                     (cond ((or (null m) (string-equal m "thinking")) :thinking)
-                           ((string-equal m "instruct") :instruct)
-                           (t (error 'model-config-error
-                                     :message (format nil "MICRO_MODE is thinking or instruct, not ~s" m)))))))
+             (mode (mode-from-env)))
          (make-model (llm-protocol-openai:make-openai-compat-backend
                       :base-url base
                       :api-key (or (env "MICRO_API_KEY") :none)
@@ -200,6 +221,8 @@ response has no content at all, or when it was cut at the token cap."
 
 (defun model-window (model)
   "Context window in tokens, or NIL."
+  (when (model-window-tokens model)
+    (return-from model-window (model-window-tokens model)))
   (ignore-errors
    (let ((w (if (model-http-p model)
                 (call-with-http (lambda () (llm:context-window (model-backend model) (model-id model))))
