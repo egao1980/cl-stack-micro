@@ -98,7 +98,7 @@ The session is the image, so a saved core is the whole session: history, prompt,
 - With `--save`, the image is saved after every turn that ends idle (never inside the debugger) as `image.core` in the session directory.
 - SBCL will not save with other threads running, and Slynk has threads. So the image's main thread stops Slynk, ends the other threads and calls `save-lisp-and-die`. The harness then starts the new core and reconnects. Each save is a full core, about 45 MB.
 - `--resume DIR` starts from the core in DIR.
-- Not on Windows yet: there the main thread cannot be interrupted out of its stdin read, so `--save` reports that and goes on without saving.
+- Not on Windows yet ([#5](https://github.com/egao1980/cl-stack-micro/issues/5)): there the main thread cannot be interrupted out of its stdin read, so `--save` reports that and goes on without saving.
 - The text log is there either way: every record is appended to `session.lisp` in the session directory, input and output as comments, code as code. Thinking goes there too, as `;;@think` blocks.
 
 ## Running it
@@ -111,7 +111,7 @@ bin/micro                      # interactive: a line is a prompt, !code goes to 
 bin/micro -p "your prompt"     # headless: printed output on stdout, code and values on stderr
 ```
 
-`bin/micro` runs `cl-repo run -- sbcl ... --eval (micro:main)` in the checkout and points the image at the directory you started it from. Options: `-p PROMPT`, `--cwd DIR`, `--session-dir DIR`. Sessions go to `~/.cl-stack-micro/sessions/` (or `$MICRO_HOME/sessions/`).
+`bin/micro` runs `cl-repo run -- sbcl ... --eval (micro:main)` in the checkout and points the image at the directory you started it from. Options: `-p PROMPT`, `--cwd DIR`, `--session-dir DIR`, `--save`, `--resume DIR` (see [Saving](#saving)). Sessions go to `~/.cl-stack-micro/sessions/` (or `$MICRO_HOME/sessions/`).
 
 The model comes from the environment:
 
@@ -123,6 +123,7 @@ The model comes from the environment:
 | `MICRO_MODE` | For that server: `thinking` (default; temperature 1.0, top_p 0.95, top_k 20) or `instruct` (temperature 0.7, top_p 0.8, presence_penalty 1.5, thinking off). |
 | `MICRO_MAX_TOKENS` | Reply cap, default 16000. |
 | `MICRO_THINKING_REPLAY` | `on` (default), `off`, or `text` (OpenAI-compatible server only: reasoning as `;;` lines in the text). |
+| `MICRO_THEME` | `plain` turns colour off. `NO_COLOR` does too. |
 
 A run, headless, with Claude Opus 5.5:
 
@@ -210,6 +211,8 @@ Why: in 0.1 the thinking was shown and logged but kept out of `*history*`, becau
 
 - `(invoke …)`: a nested loop on a forked core, in its own package.
 - Confinement of the image.
+- Saving on Windows ([#5](https://github.com/egao1980/cl-stack-micro/issues/5)).
+- Thinking replay for api.openai.com through the Responses API ([#6](https://github.com/egao1980/cl-stack-micro/issues/6)).
 - A comparison against bash-only and a full toolset.
 
 ## License
