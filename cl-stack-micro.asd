@@ -1,5 +1,5 @@
 (defsystem "cl-stack-micro"
-  :version "0.4.1"
+  :version "0.4.2"
   :description "Micro agent harness on a live Lisp image: the model's whole reply is Lisp, evaluated over Slynk, with the debugger, history and system prompt as plain image state"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -24,8 +24,12 @@
                "uiop"
                "trivial-garbage")
   ;; spawned images load slynk with ASDF from where this image finds it:
-  ;; an install root, never loaded here
-  :properties (:cl-repo (:ci (:with ("slynk"))))
+  ;; an install root, never loaded here. The package also carries the
+  ;; in-process engines' dependencies, so `cl-repo install cl-stack-micro`
+  ;; (not only a checkout's sync) fetches llama.cpp and vllm.cpp too.
+  :properties (:cl-repo (:ci (:with ("slynk"))
+                         :install (:with ("cl-stack-micro/llama-cpp"
+                                          "cl-stack-micro/vllm-cpp"))))
   :serial t
   :pathname "src"
   :components ((:file "package")
