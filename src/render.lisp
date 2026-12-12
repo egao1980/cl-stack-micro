@@ -68,6 +68,14 @@ Slynk's request machinery: the user's frames end where these start."
             ;; ABCL
             "(SYSTEM::%EVAL "))))
 
+(defun restart-wants-value-p (r)
+  "Whether restart R needs a value from the model: it takes arguments, and it
+is not one CLHS gives none (Slynk's ABORT takes &REST, repl-protocol#44)."
+  (and (eq (repl:restart-info-arguments r) :some)
+       (not (member (string-left-trim "*" (repl:restart-info-name r))
+                    '("ABORT" "CONTINUE" "MUFFLE-WARNING")
+                    :test #'string-equal))))
+
 (defun debugger-block (state depth)
   "The block the model sees for STATE at DEPTH pending levels."
   (let* ((frames (member-if-not #'debugger-frame-p (repl:debugger-state-frames state)))
@@ -80,11 +88,12 @@ Slynk's request machinery: the user's frames end where these start."
               (shorten (repl:debugger-state-condition state) 300))
       (format s "restarts:~{ ~a~}~%"
               (loop for r in (repl:debugger-state-restarts state)
-                    collect (format nil "~d ~a~@[ (~a)~]"
+                    collect (format nil "~d ~a~@[ (~a)~]~:[~; [value]~]"
                                     (repl:restart-info-index r)
                                     (string-left-trim "*" (repl:restart-info-name r))
                                     (let ((d (repl:restart-info-description r)))
-                                      (and d (shorten d 60))))))
+                                      (and d (shorten d 60)))
+                                    (restart-wants-value-p r))))
       (format s "frames:  ~{ ~a~}"
               (loop for f in user
                     repeat *debugger-frames*

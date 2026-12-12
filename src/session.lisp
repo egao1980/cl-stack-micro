@@ -57,6 +57,11 @@ is a note and the last part. NIL shows all. A new session's default.")
    (inputs :initform '() :accessor session-inputs
            :documentation "Answers the user gave to (read-line) during an evaluation, newest first.")
    (evaluating :initform nil :accessor session-evaluating)
+   (restart-call :initform nil :accessor session-restart-call
+                 :documentation "The RESTART-CALL running in a worker thread, or NIL.")
+   (pending-value :initform nil :accessor session-pending-value
+                  :documentation "What the model's next reply answers: (:ARGUMENTS label index),
+(:READ label call) or NIL.")
    (display-cap :initarg :display-cap :initform *display-cap* :accessor session-display-cap
                 :documentation "Characters of one form's printed output the output hook gets, or NIL.")
    (display-shown :initform 0 :accessor session-display-shown

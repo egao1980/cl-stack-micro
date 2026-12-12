@@ -114,29 +114,6 @@ else in a new request thread."
        (repl:repl-eval conn (form-request text (session-last-value-cap session)) :package "WORK" :thread thread
                                                                                  :timeout (remaining deadline))))))
 
-(defun follow-resumed (session thunk deadline)
-  "Run THUNK (a restart-frame or return-from-frame) on the innermost level,
-then collect what the interrupted request returns next."
-  ;; repl-protocol#25: these two report an abort and drop the resumed
-  ;; request's outcome, so the harness waits on that request itself.
-  (let* ((conn (session-connection session))
-         (state (repl:repl-debugger-state conn))
-         (request (and state (repl:debugger-state-request-id state)))
-         (serial (bt2:with-lock-held ((repl-protocol::wire-lock conn))
-                   (repl-protocol::wire-debug-serial conn))))
-    (unless request
-      (return-from follow-resumed (values :aborted "no request to follow")))
-    (handler-case (funcall thunk)
-      (repl:repl-remote-error () nil))
-    (multiple-value-bind (status value)
-        (with-timeout-interrupts ()
-          (repl-protocol::wire-await conn request :timeout (remaining deadline) :serial serial))
-      (let ((parser (or (gethash request (repl-protocol::connection-parsers conn))
-                        #'repl-protocol::parse-eval-values)))
-        (unless (eq status :debug)
-          (remhash request (repl-protocol::connection-parsers conn)))
-        (classify-result (repl-protocol::result-from conn status value parser))))))
-
 (defparameter +frame-resume+ #+(or ecl abcl ccl) nil #-(or ecl abcl ccl) t
   "Whether Slynk can restart or return from a frame on this Lisp: not on ECL,
 ABCL (no backend support) or CCL (%APPLY-IN-FRAME broken), cl-stack-micro#9.")
@@ -163,6 +140,165 @@ values, read and run in the debugger's thread. Copies, like CCL's own."
                      (cl:list (cl:read-from-string ~s)))))"
           frame text))
 
+;;; Restart values (cl-stack-micro#15). A restart that takes arguments
+;;; (RESTART-WANTS-VALUE-P) is not invoked at once: the harness asks the
+;;; model for the value, and the forms of its next reply go to the restart
+;;; through REPL-INVOKE-RESTART :ARGUMENTS. Any other restart is invoked in a
+;;; worker thread; a read its own code makes (Slynk's INVOKE-NTH-RESTART asks
+;;; through *QUERY-IO*) is answered with the model's next reply, as text.
+;;; :SOME does not say whether the restart has its own :INTERACTIVE reader
+;;; (repl-protocol#43), so those take the :ARGUMENTS way too.
+
+(defparameter +cancel-answer+ "#.(cl:invoke-restart 'cl:abort)"
+  "The answer that leaves a restart's read: read in the debugger's thread, it
+invokes the innermost ABORT, Slynk's return to that debugger level.")
+
+(defstruct (restart-call (:constructor make-restart-call (label timeout deadline)))
+  "A restart being invoked in a worker thread."
+  label
+  timeout
+  deadline
+  (tries 0)
+  (lock (bt2:make-lock :name "micro restart call"))
+  (cv (bt2:make-condition-variable))
+  (events '())
+  (answer nil)
+  (reading nil))
+
+(defun restart-label (r)
+  (format nil "~d ~a" (repl:restart-info-index r) (string-left-trim "*" (repl:restart-info-name r))))
+
+(defun call-timeout-restart (call)
+  "The REPL-TIMEOUT restart for CALL's request: wait while the model answers
+a read or the reply's time is not up, else interrupt (three times at most)."
+  (bt2:with-lock-held ((restart-call-lock call))
+    (let ((now (get-internal-real-time)))
+      (cond ((restart-call-reading call) 'repl:keep-waiting)
+            ((< now (restart-call-deadline call)) 'repl:keep-waiting)
+            ((< (restart-call-tries call) 3)
+             (incf (restart-call-tries call))
+             (setf (restart-call-deadline call)
+                   (+ now (* (restart-call-timeout call) internal-time-units-per-second)))
+             'repl:interrupt)
+            (t 'repl:keep-waiting)))))
+
+(defun start-restart-call (session index label deadline)
+  "Invoke restart INDEX in a worker thread. → the RESTART-CALL."
+  (let* ((conn (session-connection session))
+         (call (make-restart-call label (remaining deadline) deadline)))
+    (setf (session-restart-call session) call)
+    (flet ((post (event)
+             (bt2:with-lock-held ((restart-call-lock call))
+               (setf (restart-call-events call) (append (restart-call-events call) (list event)))
+               (bt2:condition-broadcast (restart-call-cv call)))))
+      (bt2:make-thread
+       (lambda ()
+         (post (handler-case
+                   (let ((repl:*repl-timeout* 1))
+                     (handler-bind ((repl:repl-timeout
+                                      (lambda (c)
+                                        (declare (ignore c))
+                                        (invoke-restart (call-timeout-restart call)))))
+                       (cons :done (multiple-value-list
+                                    (classify-result (repl:repl-invoke-restart conn index))))))
+                 (error (e) (list :error e)))))
+       :name "micro restart"))
+    call))
+
+(defun restart-call-read (session call prompt)
+  "In the image's prompt thread: hand PROMPT to the model's next reply and
+wait for it. → the answer text."
+  (let ((conn (session-connection session)))
+    (bt2:with-lock-held ((restart-call-lock call))
+      (setf (restart-call-reading call) t
+            (restart-call-answer call) nil
+            (restart-call-events call) (append (restart-call-events call) (list (list :read prompt))))
+      (bt2:condition-broadcast (restart-call-cv call))
+      (loop until (or (restart-call-answer call) (not (repl:repl-connected-p conn)))
+            do (bt2:condition-wait (restart-call-cv call) (restart-call-lock call) :timeout 1))
+      (let ((answer (restart-call-answer call)))
+        (setf (restart-call-reading call) nil
+              (restart-call-answer call) nil)
+        (if (stringp answer) answer +cancel-answer+)))))
+
+(defun answer-restart-read (call text deadline)
+  "Give TEXT to the read CALL waits on; blank TEXT leaves the restart."
+  (bt2:with-lock-held ((restart-call-lock call))
+    (setf (restart-call-answer call) (if (blank-string-p text) :cancel (trim-blank text))
+          (restart-call-deadline call) deadline
+          (restart-call-tries call) 0)
+    (bt2:condition-broadcast (restart-call-cv call))))
+
+(defun await-restart-call (session call)
+  "→ (values kind data errors) once the restart's request returns, as
+CLASSIFY-RESULT gives them; or :READ and the prompt line when the restart's
+code reads (the model's next reply answers it)."
+  (let ((event (bt2:with-lock-held ((restart-call-lock call))
+                 (loop until (restart-call-events call)
+                       do (bt2:condition-wait (restart-call-cv call) (restart-call-lock call) :timeout 0.5))
+                 (pop (restart-call-events call)))))
+    (ecase (first event)
+      (:read
+       (setf (session-pending-value session) (list :read (restart-call-label call) call))
+       (values :read (format nil "; restart ~a asks: ~a" (restart-call-label call)
+                             (trim-blank (second event)))))
+      (:done
+       (setf (session-restart-call session) nil)
+       (values-list (rest event)))
+      (:error
+       (setf (session-restart-call session) nil)
+       (error (second event))))))
+
+(defun invoke-restart-by-number (session index deadline)
+  "The model's reply was INDEX. A restart that takes a value waits for the
+next reply; any other is invoked. → like DEBUGGER-COMMAND-RESULT."
+  (let* ((conn (session-connection session))
+         (state (repl:repl-debugger-state conn))
+         (r (and state (find index (repl:debugger-state-restarts state) :key #'repl:restart-info-index))))
+    (cond ((null r)
+           ;; out of range: repl-protocol says so
+           (classify-result (repl:repl-invoke-restart conn index)))
+          ((restart-wants-value-p r)
+           (setf (session-pending-value session) (list :arguments (restart-label r) index))
+           (values :text (format nil "; restart ~a takes a value: reply with one Lisp form" (restart-label r))))
+          (t (await-restart-call session (start-restart-call session index (restart-label r) deadline))))))
+
+(defun supply-restart-value (session pending forms text deadline)
+  "Give the reply (FORMS, its TEXT) to the restart PENDING waits on.
+→ like DEBUGGER-COMMAND-RESULT."
+  (setf (session-pending-value session) nil)
+  (let ((conn (session-connection session)))
+    (handler-case
+        (ecase (first pending)
+          (:arguments
+           (let ((repl:*repl-timeout* (remaining deadline)))
+             (with-timeout-interrupts ()
+               (classify-result (repl:repl-invoke-restart conn (third pending)
+                                                          :arguments (mapcar #'form-text forms)
+                                                          :package "WORK")))))
+          (:read
+           (let ((call (third pending)))
+             (answer-restart-read call text deadline)
+             (await-restart-call session call))))
+      (repl:repl-invalid-restart (e) (values :text (format nil "; ~a" e)))
+      (repl:repl-not-in-debugger (e) (values :text (format nil "; ~a" e)))
+      (repl:repl-remote-error (e) (values :text (format nil "; ~a" e))))))
+
+(defun leave-restart-value (session &optional (pending (session-pending-value session)))
+  "Drop PENDING: the restart is not invoked and its debugger level stays.
+→ the note for the model, or NIL when nothing was pending."
+  (when pending
+    (setf (session-pending-value session) nil)
+    (when (eq (first pending) :read)
+      (let ((call (third pending)))
+        (ignore-errors
+          (loop repeat 5
+                do (answer-restart-read call "" (+ (get-internal-real-time)
+                                                   (* 10 internal-time-units-per-second)))
+                while (eq (await-restart-call session call) :read)))
+        (setf (session-pending-value session) nil)))
+    (format nil "; restart ~a not invoked: the debugger level stays open" (second pending))))
+
 (defun debugger-command-result (session name args deadline)
   "Run a debugger operation. → (values kind data): kind :TEXT (a string) for
 look-ups, else what the resumed request gave."
@@ -170,9 +306,7 @@ look-ups, else what the resumed request gave."
         (repl:*repl-timeout* (remaining deadline)))
     (handler-case
         (ecase name
-          (:restart
-           (with-timeout-interrupts ()
-             (classify-result (repl:repl-invoke-restart conn (first args)))))
+          (:restart (invoke-restart-by-number session (first args) deadline))
           (:backtrace
            (values :text
                    (format nil "~{~a~^~%~}"
@@ -193,27 +327,31 @@ look-ups, else what the resumed request gave."
                (eval-form-text session (locals-eval-text (first args) (second args)) deadline
                                :thread (repl:debugger-state-thread (repl:repl-debugger-state conn)))
                (let ((v (repl:repl-eval-in-frame conn (first args) (second args) :package "WORK")))
-                 (if (typep v 'repl:debugger-state)
-                     (values :debugger v)
-                     (values :text (format nil "=> ~a" (cap-text (princ-to-string v) (session-last-value-cap session))))))))
+                 (typecase v
+                   ;; code that resumed the thread: what the interrupted request returned
+                   ((or repl:debugger-state repl:eval-result) (classify-result v))
+                   (t (values :text (format nil "=> ~a" (cap-text (princ-to-string v) (session-last-value-cap session)))))))))
           (:restart-frame
            (if +frame-resume+
-               (follow-resumed session (lambda () (repl:repl-restart-frame conn (first args))) deadline)
+               (with-timeout-interrupts ()
+                 (classify-result (repl:repl-restart-frame conn (first args))))
                (values :text (frame-op-unsupported name))))
           (:return-from-frame
            (if +frame-resume+
-               (follow-resumed session (lambda () (repl:repl-return-from-frame conn (first args) (second args)))
-                               deadline)
+               (with-timeout-interrupts ()
+                 (classify-result (repl:repl-return-from-frame conn (first args) (second args))))
                (values :text (frame-op-unsupported name)))))
       (repl:repl-invalid-restart (e) (values :text (format nil "; ~a" e)))
       (repl:repl-not-in-debugger (e) (values :text (format nil "; ~a" e)))
       (repl:repl-remote-error (e) (values :text (format nil "; ~a" e))))))
 
-(defun eval-reply (session code &key (timeout (session-last-timeout session)))
+(defun eval-reply (session code &key (timeout (session-last-timeout session)) answer)
   "Evaluate the forms of CODE. → (values model-text display-text): the output
 for the model (printed output included, capped) and for the user (printed
 output left out: they saw it live). Compiler and warning text goes to both:
-it is REPL feedback."
+it is REPL feedback.
+ANSWER, a pending restart value (SESSION-PENDING-VALUE): CODE is that value,
+given to the restart instead of evaluated at top level."
   (let ((model '()) (display '()))
     (flet ((emit (text &key printed)
              (unless (blank-string-p text)
@@ -224,40 +362,57 @@ it is REPL feedback."
         (when problems
           (dolist (p problems) (emit (format nil "; ~a" p)))
           (emit "; the reply was not run")
+          (when answer (emit (leave-restart-value session answer)))
           (return-from eval-reply (values (format nil "~{~a~^~%~}" (reverse model))
                                           (format nil "~{~a~^~%~}" (reverse display)))))
         (let ((deadline (+ (get-internal-real-time) (* timeout internal-time-units-per-second)))
               (printed (make-string-output-stream)))
           (with-evaluation (session)
-            (loop for (form . rest) on forms
-                  do (start-capture session)
-                     (multiple-value-bind (kind data errors)
-                         (multiple-value-bind (name args)
-                             (and (plusp (session-debug-depth session))
-                                  (or (null (rest forms)) (not (integerp (form-value form))))
-                                  (debugger-command form))
-                           (if name
-                               (debugger-command-result session name args deadline)
-                               (eval-form-text session (form-text form) deadline)))
-                       (let ((out (take-capture session)))
-                         (write-string out printed)
-                         (emit (cap-middle out (session-last-output-cap session)) :printed t))
-                       (when (stringp errors)
-                         (emit (cap-middle (string-right-trim '(#\Newline #\Space) errors) (session-last-output-cap session))))
-                       (ecase kind
-                         (:values (emit (value-lines data (session-last-value-cap session))))
-                         (:text (emit data))
-                         (:aborted (emit (format nil "; aborted~@[: ~a~]" data)))
-                         (:debugger
-                          (let ((depth (session-debug-depth session)))
-                            (emit (debugger-block data depth))
-                            (when rest
-                              (emit (format nil "; ~d form~:p after it not run" (length rest))))
-                            (when (> depth *max-debug-depth*)
-                              (abort-debugger-levels session)
-                              (emit (format nil "; ~d debugger levels is over the cap of ~d: aborted to top level"
-                                            depth *max-debug-depth*)))
-                            (return))))))))))
+            (flet ((report (kind data errors rest)
+                     ;; emit one result; true when the reply stops here
+                     (let ((out (take-capture session)))
+                       (write-string out printed)
+                       (emit (cap-middle out (session-last-output-cap session)) :printed t))
+                     (when (stringp errors)
+                       (emit (cap-middle (string-right-trim '(#\Newline #\Space) errors) (session-last-output-cap session))))
+                     (ecase kind
+                       (:values (emit (value-lines data (session-last-value-cap session))) nil)
+                       (:text (emit data) nil)
+                       (:aborted (emit (format nil "; aborted~@[: ~a~]" data)) nil)
+                       (:read
+                        (emit data)
+                        (emit "; your next reply is the answer")
+                        (when rest
+                          (emit (format nil "; ~d form~:p after it not run" (length rest))))
+                        t)
+                       (:debugger
+                        (let ((depth (session-debug-depth session)))
+                          (emit (debugger-block data depth))
+                          (when rest
+                            (emit (format nil "; ~d form~:p after it not run" (length rest))))
+                          (when (> depth *max-debug-depth*)
+                            (abort-debugger-levels session)
+                            (emit (format nil "; ~d debugger levels is over the cap of ~d: aborted to top level"
+                                          depth *max-debug-depth*))))
+                        t))))
+              (if answer
+                  (progn
+                    (start-capture session)
+                    (multiple-value-bind (kind data errors)
+                        (supply-restart-value session answer forms code deadline)
+                      (report kind data errors nil)))
+                  (loop for (form . rest) on forms
+                        do (start-capture session)
+                           (multiple-value-bind (kind data errors)
+                               (multiple-value-bind (name args)
+                                   (and (plusp (session-debug-depth session))
+                                        (or (null (rest forms)) (not (integerp (form-value form))))
+                                        (debugger-command form))
+                                 (if name
+                                     (debugger-command-result session name args deadline)
+                                     (eval-form-text session (form-text form) deadline)))
+                             (when (report kind data errors rest)
+                               (return))))))))))
     (values (format nil "~{~a~^~%~}" (reverse model))
             (format nil "~{~a~^~%~}" (reverse display)))))
 
@@ -331,6 +486,9 @@ summary as assistant text (that got the next call refused)."
           (multiple-value-bind (forms problems) (split-forms body)
             (cond
               ((and (null forms) (null problems))
+               ;; an empty reply leaves a restart that waits for a value
+               (let ((left (leave-restart-value session)))
+                 (when left (note session "~a" left)))
                (unless (blank-string-p body)
                  (append-records session (list (make-record :code code))))
                (unless (blank-string-p shown)
@@ -339,7 +497,8 @@ summary as assistant text (that got the next call refused)."
               (t
                (append-records session (list (make-record :code code)))
                (show session :code shown)
-               (multiple-value-bind (model-text display-text) (eval-reply session body :timeout timeout)
+               (multiple-value-bind (model-text display-text)
+                   (eval-reply session body :timeout timeout :answer (session-pending-value session))
                  (finish-evaluation session code model-text display-text
                                     :usage usage
                                     :seconds (/ (- (get-internal-real-time) t0)
@@ -356,15 +515,19 @@ gives no usable reply signals MODEL-REPLY-ERROR (logged first)."
            (let ((line (apply #'format nil fmt args)))
              (log-comment session line)
              (show session :note line))))
-    (let ((result (handler-bind ((model-reply-error
-                                   (lambda (e) (stop-note "; model call failed: ~a" e))))
-                    (loop for step from 1 to *max-steps*
-                          do (show session :step (format nil "· step ~d" step))
-                          when (eq (run-step session) :done) return :done
-                          finally (progn
-                                    (note session "; the turn stopped after ~d model calls" *max-steps*)
-                                    (stop-note "; the turn stopped after ~d model calls" *max-steps*)
-                                    (return :max-steps))))))
+    (let ((result (unwind-protect
+                       (handler-bind ((model-reply-error
+                                        (lambda (e) (stop-note "; model call failed: ~a" e))))
+                         (loop for step from 1 to *max-steps*
+                               do (show session :step (format nil "· step ~d" step))
+                               when (eq (run-step session) :done) return :done
+                               finally (progn
+                                         (note session "; the turn stopped after ~d model calls" *max-steps*)
+                                         (stop-note "; the turn stopped after ~d model calls" *max-steps*)
+                                         (return :max-steps))))
+                       ;; a turn that stops (step cap, failed call) leaves a pending restart value
+                       (let ((left (leave-restart-value session)))
+                         (when left (note session "~a" left))))))
       (when (and (eq result :done) (plusp (session-debug-depth session)))
         (stop-note "; the turn ended with the debugger open (level ~d)" (session-debug-depth session))
         (setf result :debugger))
