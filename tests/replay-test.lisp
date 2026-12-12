@@ -124,8 +124,12 @@ effect, a (read-line) answer and printed output.")
 (deftest replay-restart-replies
   ;; 0.6.0: a reply that gives a restart its value, or answers the restart's
   ;; own prompt, is marked in the log and goes back to that restart
-  (loop for (scene mark) in (list (list +parse-scene+ ";;@code :debugger 1 :restart-value t")
-                                  (list +reading-restart-scene+ ";;@code :debugger 1 :restart-answer t"))
+  (loop for (scene mark) in (list* (list +parse-scene+ ";;@code :debugger 1 :restart-value t")
+                                   (list +reading-restart-scene+ ";;@code :debugger 1 :restart-answer t")
+                                   ;; cl-stack-micro#25: an :interactive reader asks itself, where the
+                                   ;; Lisp tells (repl-protocol#49)
+                                   #+sbcl (list (list +interactive-scene+ ";;@code :debugger 1 :restart-answer t"))
+                                   #-sbcl '())
         do (let ((dir (test-directory))
                  (before '()))
              (micro:with-session (s :model (micro:make-scripted-model
