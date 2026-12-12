@@ -418,7 +418,16 @@ alone) for look-ups, else what the resumed request gave."
                  (classify-result (repl:repl-return-from-frame conn (first args) (second args))))
                (values :text (frame-op-unsupported name))))
           ((:arglist :xref :find-definitions)
-           (values :lookup (cap-text (lookup-text conn name args) (session-last-value-cap session)))))
+           ;; a backend can fail inside the image and open a debugger level there
+           ;; (Slynk's ECL find-definitions); it is not the model's: abort it
+           (let* ((depth (session-debug-depth session))
+                  (text (lookup-text conn name args))
+                  (state (and (> (session-debug-depth session) depth) (repl:repl-debugger-state conn))))
+             (when state
+               (abort-debugger-levels session :to depth)
+               (setf text (format nil "; ~(~a~) failed in the image: ~a" name
+                                  (shorten (repl:debugger-state-condition state) 300))))
+             (values :lookup (cap-text text (session-last-value-cap session))))))
       (repl:repl-invalid-restart (e) (values :text (format nil "; ~a" e)))
       (repl:repl-not-in-debugger (e) (values :text (format nil "; ~a" e)))
       (repl:repl-remote-error (e) (values :text (format nil "; ~a" e))))))

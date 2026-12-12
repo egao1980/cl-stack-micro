@@ -330,10 +330,14 @@
       (micro:run-prompt s "go")
       (let ((out (last-output s)))
         (ok (search "(helper x)" out :test #'char-equal) "arglist")
-        (ok (has out "USER-FN") "who calls helper")
-        (ok (has out "(DEFUN USER-FN)") "find-definitions")
+        (ok (or (has out (format nil "~%USER-FN  ")) #-sbcl (has out "; no :calls entries for HELPER")) "who calls helper (not recorded for eval'd code off SBCL)")
+        (ok (or (has out "(DEFUN USER-FN)")
+                #-sbcl (has out "; no definitions of USER-FN")
+                #-sbcl (has out "; find-definitions failed in the image:"))
+            "find-definitions (no source for eval'd code off SBCL)")
         (ok (has out "; no function or macro named NO-SUCH-FUNCTION") "an unknown name"))
-      (ok (notany (lambda (e) (search "(helper x)" (cdr e) :test #'char-equal)) shown) "not on the user's screen"))))
+      (ok (notany (lambda (e) (search "(helper x)" (cdr e) :test #'char-equal)) shown) "not on the user's screen")
+      (ok (= 0 (micro:session-debug-depth s)) "a look-up leaves no debugger level (ECL's Slynk errors in find-definitions)"))))
 
 (deftest lookups-in-the-debugger
   (with-test-session (s (list +batch-scene+ "(arglist 'load-batch)" "(xref :calls 'nobody-calls-this)"))

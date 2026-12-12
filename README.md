@@ -92,7 +92,7 @@ Three forms go to repl-protocol instead of the image, in or out of the debugger:
 - The answer goes to the model alone, as output after the form, cut to `*value-cap*`. Nothing reaches the user's screen.
 - Arguments are literals: a quoted symbol or a string, and a keyword for the xref type. Names are read in `WORK`; `'cl:mapcar` names another package. Any other shape (`(arglist #'f)`, `(arglist name)`) is ordinary code.
 - A function or macro of that name the model defines in `WORK` wins: then the form is ordinary code.
-- No answer is a `;` line: `; no function or macro named F`, `; no :calls entries for F`, `; xref type :WHO is not one of …`. A look-up the Lisp or backend cannot do answers `; xref is not supported on …`.
+- No answer is a `;` line: `; no function or macro named F`, `; no :calls entries for F`, `; xref type :WHO is not one of …`. A look-up the Lisp or backend cannot do answers `; xref is not supported on …`. One that fails inside the image (Slynk's `find-definitions` on ECL for a function with no source file) answers `; find-definitions failed in the image: …`, and the debugger level it opened there is aborted.
 - `describe`, `documentation`, `apropos` and `macroexpand` are Common Lisp functions and stay ordinary code.
 
 ## The user can type code too
