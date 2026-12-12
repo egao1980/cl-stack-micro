@@ -512,7 +512,8 @@ summary as assistant text (that got the next call refused)."
                  (show session :code shown))
                :done)
               (t
-               (append-records session (list (make-record :code code)))
+               (append-records session (list (make-record :code code))
+                               :restart (first (session-pending-value session)))
                (show session :code shown)
                (multiple-value-bind (model-text display-text)
                    (eval-reply session body :timeout timeout :answer (session-pending-value session))

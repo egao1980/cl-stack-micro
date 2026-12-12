@@ -142,57 +142,89 @@ the levels above the logged one are aborted. Writes one ;;@note to the log.
                (loop for (form . rest) on list
                      do (if (and (eq mode :definitions) (not (definition-form-p form)))
                             (incf skipped)
-                            (let ((kind (progn
-                                          (start-capture session)
-                                          (multiple-value-bind (name args)
-                                              (and (plusp (session-debug-depth session))
-                                                   (or (null (rest list))
-                                                       (not (integerp (form-value form))))
-                                                   (debugger-command form))
-                                            (if name
-                                                (debugger-command-result session name args deadline)
-                                                (eval-form-text session (form-text form) deadline))))))
+                            (multiple-value-bind (kind data)
+                                (progn
+                                  (start-capture session)
+                                  (multiple-value-bind (name args)
+                                      (and (plusp (session-debug-depth session))
+                                           (or (null (rest list))
+                                               (not (integerp (form-value form))))
+                                           (debugger-command form))
+                                    (if name
+                                        (debugger-command-result session name args deadline)
+                                        (eval-form-text session (form-text form) deadline))))
                               (take-capture session) ; printed output is dropped
                               (incf forms)
+                              (when (eq kind :read)
+                                ;; a restart reads: the next logged record answers it
+                                (incf skipped (length rest))
+                                (return))
                               (when (eq kind :debugger)
+                                ;; as EVAL-REPLY: the level shown keeps its restarts' arguments
+                                (setf (session-last-debugger session) data)
                                 (if (eq mode :definitions)
                                     (incf aborted (abort-debugger-levels session))
                                     (progn (incf skipped (length rest))
-                                           (return))))))))
+                                      (return))))))))
              (replay-code (entry more)
                (multiple-value-bind (answers logged) (record-context more)
                  (multiple-value-bind (list problems) (split-forms (log-entry-text entry))
-                   (cond ((or problems ; the session did not run it either
-                              (and (debugger-mark (log-entry-marks entry))
-                                   (or (eq mode :definitions)
-                                       (zerop (session-debug-depth session)))))
-                          (incf skipped (length list)))
-                         (t
-                          (bt:with-lock-held ((session-lock session))
-                            (setf (session-replay-answers session) answers))
-                          (with-evaluation (session)
-                            (run-forms list (+ (get-internal-real-time)
+                   (let* ((marks (log-entry-marks entry))
+                          ;; a reply that gives a waiting restart its value or answers
+                          ;; its own prompt (0.6.0): it goes to that restart, never to
+                          ;; top level
+                          (wants (cond ((getf marks :restart-value) :arguments)
+                                       ((getf marks :restart-answer) :read)))
+                          (pending (session-pending-value session)))
+                     (when (and pending (not (eq wants (first pending))))
+                       ;; the log goes on without the answer: the restart is left, as
+                       ;; an empty reply leaves it
+                       (leave-restart-value session)
+                       (setf pending nil))
+                     (cond ((or problems ; the session did not run it either
+                                (and wants (or (eq mode :definitions) (null pending)))
+                                (and (not wants)
+                                     (debugger-mark marks)
+                                     (or (eq mode :definitions)
+                                         (zerop (session-debug-depth session)))))
+                            (incf skipped (length list)))
+                           (t
+                            (bt:with-lock-held ((session-lock session))
+                              (setf (session-replay-answers session) answers))
+                            (let ((deadline (+ (get-internal-real-time)
                                                (* timeout internal-time-units-per-second))))
-                          (bt:with-lock-held ((session-lock session))
-                            (setf (session-replay-answers session) '()))
-                          (when (eq mode :full)
-                            (let ((now (session-debug-depth session)))
-                              (unless (= now logged)
-                                (incf divergences)
-                                (warn 'replay-divergence :code (log-entry-text entry)
-                                                         :logged-depth logged :depth now)
-                                (incf aborted (abort-debugger-levels session :to logged)))))))))))
+                              (with-evaluation (session)
+                                (if wants
+                                    (progn
+                                      (start-capture session)
+                                      (supply-restart-value session pending list (log-entry-text entry) deadline)
+                                      (take-capture session) ; printed output is dropped
+                                      (incf forms (length list)))
+                                    (run-forms list deadline))))
+                            (bt:with-lock-held ((session-lock session))
+                              (setf (session-replay-answers session) '()))
+                            (when (eq mode :full)
+                              (let ((now (session-debug-depth session)))
+                                (unless (= now logged)
+                                  (incf divergences)
+                                  (warn 'replay-divergence :code (log-entry-text entry)
+                                                           :logged-depth logged :depth now)
+                                  (incf aborted (abort-debugger-levels session :to logged))))))))))))
       (setf (session-output-hook session) nil
             (session-replaying session) t)
       (unwind-protect
            (restart-case
-               (loop for (entry . more) on entries
-                     do (ecase (log-entry-kind entry)
-                          (:note)
-                          ((:input :output) (add entry))
-                          ;; appended before it runs: code that reads *history* sees it
-                          (:code (add entry)
-                                 (replay-code entry more))))
+               (progn
+                 (loop for (entry . more) on entries
+                       do (ecase (log-entry-kind entry)
+                            (:note)
+                            ((:input :output) (add entry))
+                            ;; appended before it runs: code that reads *history* sees it
+                            (:code (add entry)
+                                   (replay-code entry more))))
+                 ;; a restart still waiting at the end of the log is left
+                 (when (session-pending-value session)
+                   (leave-restart-value session)))
              (stop-replay ()
                :report "Stop the replay here, with the image as it is."
                nil))

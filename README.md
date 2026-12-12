@@ -170,7 +170,8 @@ Then every record follows a tag line, `;;@` and its kind, then a keyword plist w
 - `;;@output :debugger N`: the evaluation left the debugger at level N. No key means level 0.
 - `;;@input :answer t`: an answer to `(read-line)`, given while the code record before it ran.
 - Input lines are written behind `;; > `, output and note lines behind `;; `, a blank line as the bare prefix. Code is written as it is. Each record is followed by one blank line. A record reads back exactly as it was in `*history*`.
-- Replay ignores keys it does not know, so later marks (a restart value given in an extra turn, [#15](https://github.com/egao1980/cl-stack-micro/issues/15)) do not break old readers.
+- `;;@code :restart-value t`: the reply gave a restart its value, after `; restart N NAME takes a value`. `;;@code :restart-answer t`: the reply answered a restart's own prompt, after `; restart N NAME asks: …`. Replay hands such a reply to the restart that waits for it, never to top level, and skips it when none waits.
+- Replay ignores keys it does not know, so later marks do not break old readers.
 - The log is for replay, not for `(load "session.lisp")`: forms that entered the debugger would enter it again.
 
 ### Replay

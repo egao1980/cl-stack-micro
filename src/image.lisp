@@ -143,22 +143,23 @@ it from a line start. Starts the next form's count."
           (funcall hook tail))))))
 
 (defun answer-prompt (session kind prompt)
-  "Answer a question from the image. While a replay runs, every read gets the
-next recorded answer (NIL, end of file, when they run out): neither the hook
-nor the model is asked. A read with a prompt while a restart is being invoked
-is the restart's own (Slynk's INVOKE-NTH-RESTART asks through *QUERY-IO*):
-the model answers it in its next reply. Any other read, such as (read-line),
-whose listener prompt is empty, goes to the session's input hook."
+  "Answer a question from the image. A read with a prompt while a restart is
+being invoked is the restart's own (Slynk's INVOKE-NTH-RESTART asks through
+*QUERY-IO*): the model answers it in its next reply. Any other read, such as
+(read-line), whose listener prompt is empty, goes to the session's input hook;
+while a replay runs it gets the next recorded answer instead (NIL, end of
+file, when they run out)."
   (flet ((reply (answer)
            (if (eq kind :y-or-n-p)
                (and answer (member (trim-blank answer) '("y" "yes") :test #'string-equal) t)
                answer)))
     (let ((call (session-restart-call session)))
-      (cond ((session-replaying session)
+      (cond ((and call (eq kind :read-from-minibuffer) (not (blank-string-p prompt)))
+             ;; in a replay too: the next logged reply (:RESTART-ANSWER) answers it
+             (restart-call-read session call prompt))
+            ((session-replaying session)
              (reply (bt:with-lock-held ((session-lock session))
                       (pop (session-replay-answers session)))))
-            ((and call (eq kind :read-from-minibuffer) (not (blank-string-p prompt)))
-             (restart-call-read session call prompt))
             (t
              (let* ((hook (session-input-hook session))
                     (answer (and hook (funcall hook (or prompt "")))))
@@ -344,19 +345,25 @@ back in the image, with a note."
             (session-last-timeout session)
             (session-last-thinking session))))
 
-(defun append-records (session records &key (log t) answers)
+(defun append-records (session records &key (log t) answers restart)
   "Append RECORDS to the image's *history* (and, when LOG, the log). When
 *history* has a bad shape, the last good value plus RECORDS goes back, with a
 note. Log marks: a code record gets :DEBUGGER n for the level it is evaluated
 at, an output record for the level the evaluation left; with ANSWERS true the
-input records are (read-line) answers (:ANSWER T)."
+input records are (read-line) answers (:ANSWER T). RESTART, the kind of a
+pending restart value (:ARGUMENTS or :READ) the code record answers, marks it
+:RESTART-VALUE T or :RESTART-ANSWER T."
   (when records
     (when log
       (let ((depth (session-debug-depth session)))
         (dolist (r records)
           (log-record session r
                       (case (record-kind r)
-                        ((:code :output) (and (plusp depth) (list :debugger depth)))
+                        (:code (append (and (plusp depth) (list :debugger depth))
+                                       (case restart
+                                         (:arguments (list :restart-value t))
+                                         (:read (list :restart-answer t)))))
+                        (:output (and (plusp depth) (list :debugger depth)))
                         (:input (and answers (list :answer t))))))))
     (let ((ok (image-call session
                           (format nil "(cl:let ((h work::*history*) (new ~a))

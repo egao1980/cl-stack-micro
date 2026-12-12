@@ -104,6 +104,27 @@ effect, a (read-line) answer and printed output.")
         (ok (has (micro:run-user-code s "*answer*") "=> \"forty-two\"")
             "a definition gets its recorded answer")))))
 
+(deftest replay-restart-replies
+  ;; 0.6.0: a reply that gives a restart its value, or answers the restart's
+  ;; own prompt, is marked in the log and goes back to that restart
+  (loop for (scene mark) in (list (list +parse-scene+ ";;@code :debugger 1 :restart-value t")
+                                  (list +reading-restart-scene+ ";;@code :debugger 1 :restart-answer t"))
+        do (let ((dir (test-directory))
+                 (before '()))
+             (micro:with-session (s :model (micro:make-scripted-model
+                                            (list scene "0" "(+ 40 2)" "(defun after-restart () :ok)"))
+                                    :directory dir)
+               (micro:run-prompt s "go")
+               (setf before (micro:image-history s))
+               (repl-protocol:repl-disconnect (micro:session-connection s) :kill t))
+             (ok (member mark (log-lines dir) :test #'equal) mark)
+             (micro:with-session (s :model (micro:make-scripted-model '()) :directory dir)
+               (let ((r (micro:replay-session s)))
+                 (ok (eql 0 (getf r :divergences)) "the restart got its reply")
+                 (ok (equal before (micro:image-history s)))
+                 (ok (= 0 (micro:session-debug-depth s)))
+                 (ok (has (micro:run-user-code s "(after-restart)") "=> :OK")))))))
+
 (defparameter +fixture-log+
   (format nil "~{~a~%~}"
           '(";;;; cl-stack-micro session log, format 1"
