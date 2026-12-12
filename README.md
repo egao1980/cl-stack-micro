@@ -140,7 +140,7 @@ The model comes from the environment:
 
 ### In-process engines
 
-`MICRO_BACKEND` runs the model inside the harness's own Lisp through [llm-backend-llama-cpp](https://github.com/egao1980/llm-backend-llama-cpp) or [llm-backend-vllm-cpp](https://github.com/egao1980/llm-backend-vllm-cpp). Each comes in a secondary system, `cl-stack-micro/llama-cpp` or `cl-stack-micro/vllm-cpp`. `cl-repo sync` in a checkout installs both. Only the one `MICRO_BACKEND` names is loaded, so no other run loads a native library. The engine loads on the first model call and is freed when the session ends. The image that runs the code is a separate process, as always.
+`MICRO_BACKEND` runs the model inside the harness's own Lisp through [llm-backend-llama-cpp](https://github.com/egao1980/llm-backend-llama-cpp) or [llm-backend-vllm-cpp](https://github.com/egao1980/llm-backend-vllm-cpp). Each comes in a secondary system, `cl-stack-micro/llama-cpp` or `cl-stack-micro/vllm-cpp`. `cl-repo sync` in a checkout and `cl-repo install cl-stack-micro` both install both engines. Only the one `MICRO_BACKEND` names is loaded, so no other run loads a native library. The engine loads on the first model call and is freed when the session ends. The image that runs the code is a separate process, as always.
 
 | Variable | What |
 |----------|------|
