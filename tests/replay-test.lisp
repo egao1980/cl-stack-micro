@@ -222,8 +222,8 @@ and a key replay does not know.")
                          (declare (ignore c))
                          (invoke-restart 'micro:stop-replay))))
         (micro:replay-session s))
-      (ok (has (micro:run-user-code s "(fboundp 'twice)") "=> T"))
-      (ok (has (micro:run-user-code s "(fboundp 'thrice)") "=> NIL")
+      (ok (has (micro:run-user-code s "(and (fboundp 'twice) t)") "=> T"))
+      (ok (has (micro:run-user-code s "(and (fboundp 'thrice) t)") "=> NIL")
           "nothing after the first divergence ran"))))
 
 (deftest replay-without-an-answer-does-not-wait
