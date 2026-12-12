@@ -4,11 +4,12 @@
 ;;; own request (so *, ** and *** move as in a REPL), with the debugger as
 ;;; plain output and the debugger operations routed to repl-protocol.
 
-(defun form-request (text)
+(defun form-request (text &optional (value-cap +default-value-cap+))
   "The request for one form: printed output goes to the listener (live),
 compiler and warning chatter on *ERROR-OUTPUT* is kept apart, *, ** and ***
-move. → printed with standard syntax: (error-text value-string ...), the
-values printed bounded.
+move. → printed with standard syntax: (error-text value-string ...), each
+value printed with the image's print variables (the defaults when one has a
+bad shape; *PRINT-CIRCLE* always on) and cut to VALUE-CAP characters there.
 *ERROR-OUTPUT* is set by the first top-level form: SBCL compiles the second
 one whole, notes included, before it runs."
   (format nil "(cl:setq cl:*standard-output* cl:*terminal-io* cl:*trace-output* cl:*terminal-io*
@@ -20,13 +21,23 @@ one whole, notes included, before it runs."
   (cl:finish-output cl:*terminal-io*)
   (cl:setq cl:*** cl:** cl:** cl:* cl:* (cl:car #90417#))
   (cl:let ((#90418=#:printed
-           (cl:let ((cl:*print-length* 100) (cl:*print-level* 8) (cl:*print-circle* cl:t)
+           (cl:let ((cl:*print-length* (cl:if (cl:typep cl:*print-length* '(cl:or cl:null (cl:integer 0)))
+                                              cl:*print-length* 100))
+                    (cl:*print-level* (cl:if (cl:typep cl:*print-level* '(cl:or cl:null (cl:integer 0)))
+                                             cl:*print-level* 8))
+                    (cl:*print-lines* (cl:if (cl:typep cl:*print-lines* '(cl:or cl:null (cl:integer 1)))
+                                             cl:*print-lines* cl:nil))
+                    (cl:*print-circle* cl:t)
                     (cl:*print-readably* cl:nil) (cl:*print-right-margin* 100))
              (cl:mapcar (cl:lambda (#90419=#:v)
-                          (cl:handler-case (cl:prin1-to-string #90419#)
-                            (cl:error (#90420=#:e)
-                              (cl:format cl:nil \"#<error printing a ~~(~~a~~): ~~a>\"
-                                         (cl:type-of #90419#) #90420#))))
+                          (cl:let ((#90422=#:s (cl:handler-case (cl:prin1-to-string #90419#)
+                                                 (cl:error (#90420=#:e)
+                                                   (cl:format cl:nil \"#<error printing a ~~(~~a~~): ~~a>\"
+                                                              (cl:type-of #90419#) #90420#)))))
+                            (cl:if (cl:> (cl:length #90422#) ~d)
+                                   (cl:format cl:nil \"~~a~~&; … ~~d more characters cut\"
+                                              (cl:subseq #90422# 0 ~d) (cl:- (cl:length #90422#) ~d))
+                                   #90422#)))
                         #90417#))))
     (cl:with-standard-io-syntax
       (cl:let ((cl:*print-readably* cl:nil))
@@ -34,7 +45,7 @@ one whole, notes included, before it runs."
                                              (cl:get-output-stream-string #90421#)
                                              \"\")
                                      #90418#))))))"
-          text))
+          text value-cap value-cap value-cap))
 
 (defmacro with-evaluation ((session) &body body)
   "Run BODY with printed output captured and Ctrl-C forwarded to the image."
@@ -64,15 +75,18 @@ where the code was. After three tries the wait goes on without interrupts."
 
 (defun start-capture (session)
   (bt:with-lock-held ((session-lock session))
+    (reset-display session)
     (setf (session-capture session) (make-string-output-stream))))
 
 (defun take-capture (session)
-  "Printed output since START-CAPTURE (waits a moment for the last of it)."
+  "Printed output since START-CAPTURE (waits a moment for the last of it).
+The user gets the end of what the display cap held back."
   (sleep 0.02)
-  (bt:with-lock-held ((session-lock session))
-    (let ((s (session-capture session)))
-      (setf (session-capture session) nil)
-      (if s (get-output-stream-string s) ""))))
+  (prog1 (bt:with-lock-held ((session-lock session))
+           (let ((s (session-capture session)))
+             (setf (session-capture session) nil)
+             (if s (get-output-stream-string s) "")))
+    (flush-display session)))
 
 (defun classify-result (result)
   "→ (values kind data errors) for what an evaluation or a resumed request
@@ -97,8 +111,8 @@ else in a new request thread."
   (let ((conn (session-connection session)))
     (with-timeout-interrupts ()
       (classify-result
-       (repl:repl-eval conn (form-request text) :package "WORK" :thread thread
-                                                :timeout (remaining deadline))))))
+       (repl:repl-eval conn (form-request text (session-last-value-cap session)) :package "WORK" :thread thread
+                                                                                 :timeout (remaining deadline))))))
 
 (defun follow-resumed (session thunk deadline)
   "Run THUNK (a restart-frame or return-from-frame) on the innermost level,
@@ -181,7 +195,7 @@ look-ups, else what the resumed request gave."
                (let ((v (repl:repl-eval-in-frame conn (first args) (second args) :package "WORK")))
                  (if (typep v 'repl:debugger-state)
                      (values :debugger v)
-                     (values :text (format nil "=> ~a" (cap-text (princ-to-string v) *value-cap*)))))))
+                     (values :text (format nil "=> ~a" (cap-text (princ-to-string v) (session-last-value-cap session))))))))
           (:restart-frame
            (if +frame-resume+
                (follow-resumed session (lambda () (repl:repl-restart-frame conn (first args))) deadline)
@@ -227,11 +241,11 @@ it is REPL feedback."
                                (eval-form-text session (form-text form) deadline)))
                        (let ((out (take-capture session)))
                          (write-string out printed)
-                         (emit (cap-text out *output-cap*) :printed t))
+                         (emit (cap-middle out (session-last-output-cap session)) :printed t))
                        (when (stringp errors)
-                         (emit (cap-text (string-right-trim '(#\Newline #\Space) errors) *output-cap*)))
+                         (emit (cap-middle (string-right-trim '(#\Newline #\Space) errors) (session-last-output-cap session))))
                        (ecase kind
-                         (:values (emit (value-lines data)))
+                         (:values (emit (value-lines data (session-last-value-cap session))))
                          (:text (emit data))
                          (:aborted (emit (format nil "; aborted~@[: ~a~]" data)))
                          (:debugger

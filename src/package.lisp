@@ -62,4 +62,5 @@
    #:run-headless
    #:run-interactive
    #:model-reply-error
-   #:model-reply-error-finish))
+   #:model-reply-error-finish
+   #:*display-cap*))

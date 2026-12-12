@@ -109,6 +109,8 @@ when it has one line: SBCL)."
       (setf (session-last-system session) (session-system-prompt session)
             (session-last-history session) '()
             (session-last-thinking session) '()
-            (session-last-timeout session) +default-timeout+)
+            (session-last-timeout session) +default-timeout+
+            (session-last-value-cap session) +default-value-cap+
+            (session-last-output-cap session) +default-output-cap+)
       (read-state session)
       session)))

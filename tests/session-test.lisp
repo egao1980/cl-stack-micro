@@ -235,6 +235,70 @@
     (ok (member "hello there" (micro:image-history s) :key #'micro:record-value :test #'equal)
         "the answer is an input record")))
 
+;;; Output bounds (#16): limits are WORK variables, read each reply.
+
+(deftest limits-are-image-variables
+  (with-test-session (s '())
+    (ok (has (micro:run-user-code s "(list *value-cap* *output-cap* *print-length* *print-level* *print-circle*)")
+             "=> (2000 6000 100 8 T)")
+        "caps in WORK, CL print variables set at bootstrap")
+    (ok (has (micro:run-user-code s "(format nil \"~a\" (make-list 300 :initial-element 1))")
+             "1 1 ...")
+        "the model's own printing is bounded in a worker thread")
+    (ok (has (micro:run-user-code s "(let ((c (list 1 2))) (setf (cdr (last c)) c) c)")
+             "=> #1=(1 2 . #1#)"))))
+
+(deftest value-cap-raised
+  (with-test-session (s '())
+    (let ((big "(make-string 5000 :initial-element #\\a)"))
+      (ok (has (micro:run-user-code s big) "; … 3002 more characters cut") "cut at 2000 (the string and its quotes)")
+      (micro:run-user-code s "(setf *value-cap* 10000)")
+      (let ((out (micro:run-user-code s big)))
+        (ok (not (has out "cut")) "a raised cap shows it whole")
+        (ok (> (length out) 5000))))))
+
+(deftest cap-bad-shape-put-back
+  (with-test-session (s '())
+    (micro:run-user-code s "(setf *output-cap* :lots)")
+    (ok (has (micro:run-user-code s "*output-cap*") "*output-cap* had a bad shape: put back 6000"))
+    (ok (has (micro:run-user-code s "*output-cap*") "=> 6000"))))
+
+(deftest printed-output-head-and-tail
+  (let ((seen (make-string-output-stream))
+        (notes '()))
+    (micro:with-session (s :model (micro:make-scripted-model '()) :directory (test-directory)
+                           :display-cap 3000
+                           :output-hook (lambda (text) (write-string text seen))
+                           :display-hook (lambda (kind text) (when (eq kind :note) (push text notes))))
+      (let ((out (micro:run-user-code s "(dotimes (i 5000) (print i))"))
+            (screen (get-output-stream-string seen)))
+        (testing "the model gets a head and a tail"
+          (ok (has out (format nil "~%0 ~%1 ")))
+          (ok (has out (format nil "~%4999 ")) "the last line")
+          (ok (has out "characters cut"))
+          (ok (< (length out) 7000)))
+        (testing "the screen is capped per form, with a note and the tail"
+          (ok (< (length screen) 4000))
+          (ok (has screen (format nil "~%4999 ")))
+          (ok (some (lambda (n) (has n "not shown")) notes)))))))
+
+(deftest eval-in-frame-bounded
+  #+(or ecl abcl) (skip "eval-in-frame runs on copies of the locals here")
+  #-(or ecl abcl)
+  (with-test-session (s (list "(defun g (x y) (declare (optimize (debug 3))) (error \"boom ~a ~a\" (car x) (length y)))
+(let ((c (list 1 2 3))) (setf (cdr (last c)) c) (g c (make-list 100000 :initial-element 7)))"
+                              "(eval-in-frame 0 \"x\")"
+                              "(eval-in-frame 0 \"y\")"
+                              "(eval-in-frame 0 \"(make-string 50000 :initial-element #\\\\b)\")"
+                              "0"))
+    (micro:run-prompt s "go")
+    (let ((outs (output-records s)))
+      (ok (has (second outs) "=> #1=(1 2 3 . #1#)") "circular: the image's *print-circle*")
+      (ok (has (third outs) "7 7 ...)") "long: the image's *print-length*")
+      (ok (< (length (third outs)) 600))
+      (ok (has (fourth outs) "more characters cut") "a long string: the harness's value cap")
+      (ok (< (length (fourth outs)) 2200)))))
+
 (deftest save-and-resume
   #+win32 (skip "saving is not supported on Windows yet")
   #-(or sbcl ccl) (skip "saving needs SBCL or CCL")

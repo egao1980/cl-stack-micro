@@ -2,7 +2,7 @@
 
 A micro agent harness where the model talks to a live Common Lisp image and nothing else.
 
-**Status: alpha, 0.4.0.** The loop, the debugger, the terminal front end and saving the image work and have tests. It runs on SBCL, CCL, ECL and ABCL ([Lisps](#lisps)). Claude does most of the typing here, I steer.
+**Status: alpha, 0.5.0.** The loop, the debugger, the terminal front end and saving the image work and have tests. It runs on SBCL, CCL, ECL and ABCL ([Lisps](#lisps)). Claude does most of the typing here, I steer.
 
 I wanted to see how small a harness can get when the language already has a REPL, a debugger with restarts, and images you can save. Other small harnesses return an error as traceback text after the stack is gone. A Lisp image stops with the stack still live, so the model can fix the function and carry on from where it broke.
 
@@ -31,6 +31,8 @@ All of it is plain data the model can change with ordinary code. The image start
 | `*system*` | The system prompt, a string. `+system+` keeps the shipped text. |
 | `*history*` | A list of `(kind . string)` records, in time order. |
 | `*timeout*` | Seconds one reply may run before it is interrupted. |
+| `*value-cap*` | Characters of one printed value the model gets, 2000. |
+| `*output-cap*` | Characters of one form's printed output the model gets, 6000: a third from the head, the rest from the tail. |
 | `*thinking*` | The provider's reasoning items by id, sent back on later turns. See [Thinking](#thinking). |
 
 | Record | What | Sent to the model as |
@@ -39,13 +41,17 @@ All of it is plain data the model can change with ordinary code. The image start
 | `code` | Code sent to the image, written by the agent or by the user. | assistant |
 | `output` | What the code gave back, as a REPL or debugger shows it. | user |
 
-- If `*history*` or `*system*` has a bad shape, the harness uses the last good value and says so in the next output.
+- If `*history*` or `*system*` has a bad shape, the harness uses the last good value and says so in the next output. The same goes for `*timeout*` and the caps, which the harness reads at the start of each reply.
+- The image also starts with `*print-length*` 100, `*print-level*` 8 and `*print-circle*` t, so the model's own `print` and `format` are bounded too. The model can change them; values are printed with them (`*print-circle*` always on), and so is `eval-in-frame`.
 - Timestamps in records may come later.
 
 ## Who sees what
 
 - Return values go to the model. `*`, `**` and `***` hold recent ones.
-- Standard output goes to the user, so `(format t "…")` is how the model speaks. The model gets a capped copy.
+- Standard output goes to the user, so `(format t "…")` is how the model speaks. The model gets a copy cut to `*output-cap*`.
+- A cut keeps the head and the tail and says how much went: `; … 48002 characters cut …` in printed output, `; … 3002 more characters cut` after a value.
+- The user's screen shows the first 20000 characters of one form's printed output, then `; … N characters of printed output not shown …` and the last part (`micro:*display-cap*`, or `:display-cap` of `make-session`; NIL shows all). Headless stdout is the result and is not cut.
+- Look-ups are forms: `describe`, `documentation`, `apropos`. The ones that print go to the user's screen; `(with-output-to-string (*standard-output*) (describe 'x))` keeps one for the model alone. `+system+` says so.
 - `(read-line)` asks the user and returns the answer.
 - A meter line follows every turn: context size, cached share, cost when known, time, heap, debugger level.
 

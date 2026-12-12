@@ -39,15 +39,26 @@ with the wire reader. A debugger or an abort signals MICRO-ERROR."
 ;;; Start and bootstrap
 
 (defun bootstrap-form (system-prompt)
-  "Forms that make a new image ready: package WORK and its five variables."
+  "Forms that make a new image ready: package WORK and its variables, and
+bounded CL print variables. Slynk's printer (eval-in-frame) is made to follow
+the image's print variables; long strings are cut by *VALUE-CAP* instead."
   (format nil "(cl:defpackage \"WORK\" (:use \"COMMON-LISP\"))
 (cl:defconstant work::+system+ ~a)
 (cl:defvar work::*system* work::+system+)
 (cl:defvar work::*history* cl:nil)
 (cl:defvar work::*thinking* cl:nil)
 (cl:defvar work::*timeout* ~d)
+(cl:defvar work::*value-cap* ~d)
+(cl:defvar work::*output-cap* ~d)
+(cl:setf cl:*print-length* 100 cl:*print-level* 8 cl:*print-circle* cl:t)
+(cl:setf slynk:*slynk-pprint-bindings*
+         (cl:cons (cl:cons 'slynk:*string-elision-length* cl:nil)
+                  (cl:remove-if (cl:lambda (b)
+                                  (cl:member (cl:car b) '(cl:*print-length* cl:*print-level* cl:*print-circle*
+                                                          slynk:*string-elision-length*)))
+                                slynk:*slynk-pprint-bindings*)))
 t"
-          (lisp-string system-prompt) +default-timeout+))
+          (lisp-string system-prompt) +default-timeout+ +default-value-cap+ +default-output-cap+))
 
 (defparameter +listener-form+
   "(cl:let* ((c slynk::*emacs-connection*)
@@ -70,14 +81,61 @@ as :write-string events (live output) and whose input asks the client
 
 (defun handle-event (session kind data)
   "repl-protocol event listener: printed output goes to the capture and the
-user."
+user. During an evaluation the user gets the first DISPLAY-CAP characters of
+each form's output; the rest is held back, its last part kept for the end of
+the form (FLUSH-DISPLAY)."
   (when (eq kind :output)
-    (let ((text data))
+    (let ((text data) (shown data))
       (bt:with-lock-held ((session-lock session))
         (when (session-capture session)
-          (write-string text (session-capture session))))
+          (write-string text (session-capture session))
+          (let ((cap (session-display-cap session)))
+            (when cap
+              (let* ((room (min (length text) (max 0 (- cap (session-display-shown session)))))
+                     (held (subseq text room)))
+                (setf shown (subseq text 0 room))
+                (when (plusp room)
+                  (incf (session-display-shown session) room)
+                  (setf (session-display-open-line session) (char/= #\Newline (char shown (1- room)))))
+                (when (plusp (length held))
+                  (incf (session-display-hidden session) (length held))
+                  (let ((tail (concatenate 'string (session-display-tail session) held))
+                        (keep (display-tail-size cap)))
+                    (setf (session-display-tail session)
+                          (if (> (length tail) keep) (subseq tail (- (length tail) keep)) tail)))))))))
       (let ((hook (session-output-hook session)))
-        (when hook (funcall hook text))))))
+        (when (and hook (plusp (length shown))) (funcall hook shown))))))
+
+(defun display-tail-size (cap)
+  "Characters of held-back output shown at the end of a form."
+  (floor cap 5))
+
+(defun reset-display (session)
+  (setf (session-display-shown session) 0
+        (session-display-hidden session) 0
+        (session-display-tail session) ""
+        (session-display-open-line session) nil))
+
+(defun flush-display (session)
+  "After a form: when output was held back, the shown part's last line ends,
+a note with the count of what the user does not see, then the last part of
+it from a line start. Starts the next form's count."
+  (multiple-value-bind (hidden tail open-line)
+      (bt:with-lock-held ((session-lock session))
+        (multiple-value-prog1 (values (session-display-hidden session) (session-display-tail session)
+                                      (session-display-open-line session))
+          (reset-display session)))
+    (when (plusp hidden)
+      (let* ((nl (and (< (length tail) hidden) (position #\Newline tail)))
+             (tail (if nl (subseq tail (1+ nl)) tail))
+             (cut (- hidden (length tail)))
+             (hook (session-output-hook session)))
+        (when (and hook open-line)
+          (funcall hook (string #\Newline)))
+        (when (plusp cut)
+          (show session :note (format nil "; … ~d characters of printed output not shown …" cut)))
+        (when (and hook (plusp (length tail)))
+          (funcall hook tail))))))
 
 (defun answer-prompt (session kind prompt)
   "Answer a question from the image through the session's input hook."
@@ -135,7 +193,9 @@ user."
   (setf (session-last-system session) (session-system-prompt session)
         (session-last-history session) '()
         (session-last-thinking session) '()
-        (session-last-timeout session) +default-timeout+)
+        (session-last-timeout session) +default-timeout+
+        (session-last-value-cap session) +default-value-cap+
+        (session-last-output-cap session) +default-output-cap+)
   session)
 
 (defun stop-image (session)
@@ -192,10 +252,14 @@ user."
                                   s)
                        :bad)))
             cl:nil)
-   (cl:error () :bad)))"
-  "Harness form: the four state variables, each :BAD when its shape is
+   (cl:error () :bad))
+ (cl:if (cl:and (cl:boundp 'work::*value-cap*) (cl:typep work::*value-cap* '(cl:integer 1)))
+        work::*value-cap* :bad)
+ (cl:if (cl:and (cl:boundp 'work::*output-cap*) (cl:typep work::*output-cap* '(cl:integer 1)))
+        work::*output-cap* :bad))"
+  "Harness form: the six state variables, each :BAD when its shape is
 wrong; history records come as (kind-name value), thinking entries as
-(id :provider p :model m :item state).")
+(id :provider p :model m :item state), the caps as positive integers.")
 
 (defun records-form (records)
   "Form text for a list of WORK records."
@@ -210,10 +274,18 @@ wrong; history records come as (kind-name value), thinking entries as
       (let ((*print-readably* t))
         (format nil "(cl:quote ~s)" entries))))
 
+(defun put-back-cap (session name good)
+  "Set WORK's NAME to GOOD again, with a note. DEFPARAMETER: a core saved
+before the caps existed has no such variable."
+  (image-call session (format nil "(cl:defparameter work::~a ~d)" name good))
+  (note session "; ~(~a~) had a bad shape: put back ~d" name good))
+
 (defun read-state (session)
-  "→ (values system records timeout-seconds thinking) from the image. A bad
-shape gives the last good value, which is put back in the image, with a note."
-  (destructuring-bind (system history timeout thinking) (image-call session +state-form+)
+  "→ (values system records timeout-seconds thinking) from the image; the
+caps go to the session. A bad shape gives the last good value, which is put
+back in the image, with a note."
+  (destructuring-bind (system history timeout thinking value-cap output-cap)
+      (image-call session +state-form+)
     (if (stringp system)
         (setf (session-last-system session) system)
         (progn
@@ -242,6 +314,12 @@ shape gives the last good value, which is put back in the image, with a note."
                                       (thinking-form (session-last-thinking session))))
           (note session "; *thinking* had a bad shape: put back the last good value (~d entries)"
                 (length (session-last-thinking session)))))
+    (if (integerp value-cap)
+        (setf (session-last-value-cap session) value-cap)
+        (put-back-cap session "*VALUE-CAP*" (session-last-value-cap session)))
+    (if (integerp output-cap)
+        (setf (session-last-output-cap session) output-cap)
+        (put-back-cap session "*OUTPUT-CAP*" (session-last-output-cap session)))
     (values (session-last-system session)
             (session-last-history session)
             (session-last-timeout session)

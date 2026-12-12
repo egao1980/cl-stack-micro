@@ -67,6 +67,20 @@
   (ok (equal (micro::cap-text "abc" 10) "abc"))
   (ok (search "7 more characters cut" (micro::cap-text "abcdefghij" 3))))
 
+(deftest cap-middle
+  (ok (equal (micro::cap-middle "abc" 10) "abc"))
+  (let* ((text (format nil "~{~d~%~}" (loop for i below 1000 collect i)))
+         (cut (micro::cap-middle text 300)))
+    (ok (< (length cut) 400))
+    (ok (eql 0 (search (format nil "0~%1~%") cut)) "the head")
+    (ok (search (format nil "~%999~%") cut) "the tail")
+    (ok (search "characters cut" cut))))
+
+(deftest system-prompt-limits-and-lookups
+  (ok (search "*value-cap*" micro:+system-prompt+))
+  (ok (search "apropos" micro:+system-prompt+))
+  (ok (search "(with-output-to-string (*standard-output*) (describe" micro:+system-prompt+)))
+
 (defun escape-free-p (text) (not (find (code-char 27) text)))
 
 (deftest display-plain
