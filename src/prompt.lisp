@@ -11,7 +11,10 @@ When a form signals an error, the image stays in the debugger and you see the co
 - any form runs as usual, so a fix is a redefinition;
 - a reply that is one integer invokes that restart;
 - (backtrace 0 20), (frame-locals 1), (eval-in-frame 1 \"form\"), (restart-frame 1), (return-from-frame 1 \"form\") work on the frames.
-Fix the cause and re-run the frame before you reach for ABORT. A reply that runs past *timeout* seconds is interrupted and lands in the debugger where it was.
+"
+               #+(or ecl abcl ccl) "On this Lisp restart-frame and return-from-frame are not available: fix the cause, then use a restart, or ABORT and run the call again."
+               #-(or ecl abcl ccl) "Fix the cause and re-run the frame before you reach for ABORT."
+               " A reply that runs past *timeout* seconds is interrupted and lands in the debugger where it was.
 
 Plain variables you may change: *history* (records (kind . string), kind INPUT, CODE or OUTPUT; trim or summarise it when it grows large), *system* (this text; +system+ keeps the original) and *timeout*.
 

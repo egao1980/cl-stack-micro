@@ -1,5 +1,5 @@
 (defsystem "cl-stack-micro"
-  :version "0.3.0"
+  :version "0.3.1"
   :description "Micro agent harness on a live Lisp image: the model's whole reply is Lisp, evaluated over Slynk, with the debugger, history and system prompt as plain image state"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -14,7 +14,7 @@
                (:feature (:not :abcl) (:version "http-backend-async" "0.5.2"))
                (:version "event-protocol" "0.4.0")
                (:feature (:not :abcl) (:version "event-backend-libuv" "0.2.9"))
-               (:feature :abcl "http-backend-java")
+               (:feature :abcl (:version "http-backend-java" "0.1.2"))
                (:feature :ecl "cffi")
                (:version "lisp-source-protocol" "0.2.11")
                (:version "cli-protocol" "0.3.0")

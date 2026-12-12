@@ -144,25 +144,29 @@
 (+ 5 5)")
 
 (deftest debugger-restart-frame
-  (cond ((member :ecl *features*)
-         (skip "ECL: Slynk's ECL backend has no restart-frame"))
-        ((member :abcl *features*)
-         (skip "ABCL: Slynk's ABCL backend has no restart-frame"))
-        ((member :ccl *features*)
-         (skip "CCL: %APPLY-IN-FRAME is bitrotted on x86-64, missing on ARM64, so no restart-frame (cl-stack-micro#9)"))
-        (t
-         (with-test-session (s (list +batch-scene+
-                                     "(defun parse-record (r) (if (eq r :bad) :fixed r))"
-                                     "(restart-frame 1)"))
-           (micro:run-prompt s "load the batch")
-           (let ((outs (output-records s)))
-             (ok (has (first outs) "DEBUGGER 1  SIMPLE-ERROR: bad record :BAD"))
-             (ok (has (first outs) "restarts: 0 ABORT"))
-             (ok (has (first outs) "(LOAD-BATCH (1 :BAD 3))"))
-             (ok (has (first outs) "; 1 form after it not run"))
-             (ok (has (second outs) "debugger 1") "a redefinition leaves the level open")
-             (ok (has (third outs) "=> (1 :FIXED 3)")))
-           (ok (= 0 (micro:session-debug-depth s)))))))
+  #+(or ecl abcl ccl)
+  ;; Slynk can't restart or return from a frame here (cl-stack-micro#9):
+  ;; the harness says so and the level stays open.
+  (with-test-session (s (list +batch-scene+ "(restart-frame 1)" "(return-from-frame 1 \"nil\")" "0"))
+    (micro:run-prompt s "load the batch")
+    (let ((outs (output-records s)))
+      (ok (has (second outs) "restart-frame is not supported on"))
+      (ok (has (second outs) "debugger 1") "the level stays open")
+      (ok (has (third outs) "return-from-frame is not supported on")))
+    (ok (= 0 (micro:session-debug-depth s))))
+  #-(or ecl abcl ccl)
+  (with-test-session (s (list +batch-scene+
+                              "(defun parse-record (r) (if (eq r :bad) :fixed r))"
+                              "(restart-frame 1)"))
+    (micro:run-prompt s "load the batch")
+    (let ((outs (output-records s)))
+      (ok (has (first outs) "DEBUGGER 1  SIMPLE-ERROR: bad record :BAD"))
+      (ok (has (first outs) "restarts: 0 ABORT"))
+      (ok (has (first outs) "(LOAD-BATCH (1 :BAD 3))"))
+      (ok (has (first outs) "; 1 form after it not run"))
+      (ok (has (second outs) "debugger 1") "a redefinition leaves the level open")
+      (ok (has (third outs) "=> (1 :FIXED 3)")))
+    (ok (= 0 (micro:session-debug-depth s)))))
 
 (deftest debugger-integer-restart
   (with-test-session (s (list "(restart-case (error \"boom\") (use-zero () :report \"Use 0\" 0))"
@@ -175,14 +179,13 @@
 
 (deftest debugger-lookups
   ;; ECL: Slynk's own debugger frames come first (5 of them; the block hides
-  ;; them, the indices stay), frames show no arguments, and EVAL-IN-FRAME on
-  ;; a bytecode frame dies with a segmentation violation in Slynk's ECL
-  ;; backend. ABCL: INVOKE-DEBUGGER, ERROR and MAPCAR frames come first, and
-  ;; Slynk's ABCL backend has no EVAL-IN-FRAME. Skipped there.
+  ;; them, the indices stay) and frames show no arguments. ABCL:
+  ;; INVOKE-DEBUGGER, ERROR and MAPCAR frames come first. On both,
+  ;; eval-in-frame runs on the frame's locals (cl-stack-micro#9).
   (let* ((frame #+ecl 6 #+abcl 4 #-(or ecl abcl) 1)
          (replies (list +batch-scene+ "(backtrace 0 3)"
                         (format nil "(frame-locals ~d)" frame)
-                        #-(or ecl abcl) "(eval-in-frame 1 \"(length records)\")"
+                        (format nil "(eval-in-frame ~d \"(length records)\")" frame)
                         "0")))
     (with-test-session (s replies)
       (micro:run-prompt s "go")
@@ -194,8 +197,7 @@
         (ok (has (second outs) #+ecl "0 DEBUG-IN-EMACS" #+abcl "0 (INVOKE-DEBUGGER "
                  #-(or ecl abcl) "(LOAD-BATCH (1 :BAD 3))"))
         (ok (has (third outs) "RECORDS = (1 :BAD 3)"))
-        #+(or ecl abcl) (skip "eval-in-frame: crashes in Slynk's ECL backend, missing in its ABCL backend")
-        #-(or ecl abcl) (ok (has (fourth outs) "=> 3"))))))
+        (ok (has (fourth outs) "=> 3"))))))
 
 (deftest debugger-depth-cap
   (let ((micro:*max-debug-depth* 2))
