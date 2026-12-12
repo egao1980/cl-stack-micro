@@ -315,6 +315,45 @@
         (ok (has (third outs) "RECORDS = (1 :BAD 3)"))
         (ok (has (fourth outs) "=> 3"))))))
 
+;;; Look-ups as plain forms (cl-stack-micro#21): arglist, xref and
+;;; find-definitions go to repl-protocol, at any time; the answer is for the
+;;; model alone.
+
+(defparameter +lookup-scene+
+  "(defun helper (x) (* 2 x)) (defun user-fn (y) (helper (1+ y)))")
+
+(deftest lookups-as-forms
+  (let ((shown '()))
+    (with-test-session (s (list +lookup-scene+
+                                "(arglist 'helper) (xref :calls 'helper) (find-definitions 'user-fn) (arglist 'no-such-function)"))
+      (setf (micro:session-display-hook s) (lambda (kind text) (push (cons kind text) shown)))
+      (micro:run-prompt s "go")
+      (let ((out (last-output s)))
+        (ok (search "(helper x)" out :test #'char-equal) "arglist")
+        (ok (has out "USER-FN") "who calls helper")
+        (ok (has out "(DEFUN USER-FN)") "find-definitions")
+        (ok (has out "; no function or macro named NO-SUCH-FUNCTION") "an unknown name"))
+      (ok (notany (lambda (e) (search "(helper x)" (cdr e) :test #'char-equal)) shown) "not on the user's screen"))))
+
+(deftest lookups-in-the-debugger
+  (with-test-session (s (list +batch-scene+ "(arglist 'load-batch)" "(xref :calls 'nobody-calls-this)"))
+    (micro:run-prompt s "go")
+    (let ((outs (output-records s)))
+      (ok (search "(load-batch records)" (second outs) :test #'char-equal))
+      (ok (has (third outs) "; no :calls entries for NOBODY-CALLS-THIS"))
+      (ok (has (third outs) "debugger 1") "the level stays open"))))
+
+(deftest lookup-defined-in-work-wins
+  (with-test-session (s (list "(defun arglist (x) (list :mine x)) (arglist 'car)"))
+    (micro:run-prompt s "go")
+    (ok (has (last-output s) "=> (:MINE CAR)"))))
+
+(deftest lookup-bounded-by-value-cap
+  (with-test-session (s '())
+    (micro:run-user-code s "(setf *value-cap* 20)")
+    (micro:run-user-code s "(defun long-arglist (alpha beta gamma delta epsilon zeta eta theta) (list alpha beta gamma delta epsilon zeta eta theta))")
+    (ok (has (micro:run-user-code s "(arglist 'long-arglist)") "more characters cut"))))
+
 (deftest debugger-depth-cap
   (let ((micro:*max-debug-depth* 2))
     (with-test-session (s '("(error \"one\")" "(error \"two\")" "(error \"three\")"))

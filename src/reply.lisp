@@ -119,3 +119,44 @@ NAME one of :RESTART :BACKTRACE :FRAME-LOCALS :EVAL-IN-FRAME :RESTART-FRAME
                  ("RETURN-FROM-FRAME" (when (shape '(integer 0) 'string)
                                         (values :return-from-frame args)))))))
           (t nil))))
+
+;;; Look-ups as plain forms (cl-stack-micro#21): the repl-protocol look-ups
+;;; Common Lisp has no function for, by their protocol names, at any time.
+
+(defparameter +xref-types+ '(:calls :references :binds :sets :macroexpands :specializes)
+  "The xref types of REPL-XREF.")
+
+(defun lookup-name (x)
+  "The name text of a look-up argument X, a quoted symbol or a string, else NIL."
+  (cond ((stringp x) x)
+        ((and (consp x) (eq (first x) 'quote) (consp (rest x)) (null (cddr x))
+              (src:symbol-token-p (second x)))
+         (let* ((token (second x))
+                (package (src:symbol-token-package token)))
+           (if (member package '(nil :current))
+               (src:symbol-token-name token)
+               (format nil "~a::~a" (if (eq package :keyword) "KEYWORD" package)
+                       (src:symbol-token-name token)))))
+        (t nil)))
+
+(defun lookup-command (form)
+  "When FORM (a REPLY-FORM) is a look-up → (values name args): (:ARGLIST
+(name)), (:FIND-DEFINITIONS (name)) or (:XREF (type name)), NAME the text
+of a quoted symbol or a string. TYPE is one of +XREF-TYPES+, or the name of
+another keyword (answered with the list). Else NIL."
+  (let ((v (form-value form)))
+    (when (and (consp v) (token-name (first v)) (alexandria:proper-list-p v))
+      (let ((args (rest v)))
+        (alexandria:switch ((token-name (first v)) :test #'string=)
+          ("ARGLIST" (when (and (= (length args) 1) (lookup-name (first args)))
+                       (values :arglist (list (lookup-name (first args))))))
+          ("FIND-DEFINITIONS" (when (and (= (length args) 1) (lookup-name (first args)))
+                                (values :find-definitions (list (lookup-name (first args))))))
+          ("XREF" (let ((type (first args)))
+                    (when (and (= (length args) 2) (src:symbol-token-p type)
+                               (eq (src:symbol-token-package type) :keyword)
+                               (lookup-name (second args)))
+                      (values :xref (list (or (find (src:symbol-token-name type) +xref-types+
+                                                    :key #'symbol-name :test #'string=)
+                                              (src:symbol-token-name type))
+                                          (lookup-name (second args))))))))))))
