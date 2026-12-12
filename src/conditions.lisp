@@ -37,3 +37,20 @@ empty reply."))
 
 (define-condition image-save-error (micro-error) ()
   (:documentation "The image could not save its core."))
+
+(define-condition replay-error (micro-error) ()
+  (:documentation "The session log cannot be replayed: it is missing, or has no format 1 header."))
+
+(define-condition replay-divergence (warning)
+  ((code :initarg :code :reader replay-divergence-code
+         :documentation "The code record's text.")
+   (logged-depth :initarg :logged-depth :reader replay-divergence-logged-depth
+                 :documentation "Debugger level the log has after the record.")
+   (depth :initarg :depth :reader replay-divergence-depth
+          :documentation "Debugger level the replay has after it."))
+  (:report (lambda (c s)
+             (format s "replay diverged: the log has debugger level ~d after this record, the replay ~d~%~a"
+                     (replay-divergence-logged-depth c) (replay-divergence-depth c)
+                     (replay-divergence-code c))))
+  (:documentation "A replayed code record left the debugger at another level than the log
+says. MUFFLE-WARNING goes on; restart STOP-REPLAY stops the replay there."))

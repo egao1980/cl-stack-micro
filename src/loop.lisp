@@ -458,7 +458,8 @@ reasoning in a user turn can get a Claude call refused."
                       user-meter
                       (format nil "~a~%~a" display-text user-meter))))
       (append-records session (append (mapcar (lambda (a) (make-record :input a)) (take-inputs session))
-                                      (list (make-record :output output))))
+                                      (list (make-record :output output)))
+                      :answers t)
       (show session :output shown)
       output)))
 
@@ -498,7 +499,7 @@ summary as assistant text (that got the next call refused)."
                           code
                           (reply-code text (thinking-text thinking)))))
           (when (and thinking (null blocks))
-            (log-comment session (comment-lines (thinking-text thinking))))
+            (log-comment session (thinking-text thinking)))
           (multiple-value-bind (forms problems) (split-forms body)
             (cond
               ((and (null forms) (null problems))
@@ -511,7 +512,8 @@ summary as assistant text (that got the next call refused)."
                  (show session :code shown))
                :done)
               (t
-               (append-records session (list (make-record :code code)))
+               (append-records session (list (make-record :code code))
+                               :restart (first (session-pending-value session)))
                (show session :code shown)
                (multiple-value-bind (model-text display-text)
                    (eval-reply session body :timeout timeout :answer (session-pending-value session))

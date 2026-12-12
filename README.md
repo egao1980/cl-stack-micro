@@ -122,6 +122,84 @@ The session is the image, so a saved core is the whole session: history, prompt,
 - SBCL and CCL only, not on Windows yet ([#5](https://github.com/egao1980/cl-stack-micro/issues/5)). Elsewhere `--save` says so and goes on.
 - Either way every record goes to `session.lisp` there: input and output as comments, code as code, thinking as `;;@think` blocks.
 
+## After a crash
+
+Three things survive a crash, and each gives back something different:
+
+| What | Gives back | Where |
+|------|------------|-------|
+| The log, `session.lisp` | Every record, so `--replay` rebuilds definitions, variables and `*history*` | Every Lisp, no flag needed |
+| The core, `image.core` | The whole image as it was after the last idle turn | `--save`, SBCL and CCL only |
+| Files the model wrote | Whatever it put in them; `load` them again | The image's working directory |
+
+### The log
+
+`session.lisp` is one readable Lisp file per session. It starts with a header:
+
+```lisp
+;;;; cl-stack-micro session log, format 1
+(cl:defpackage "WORK" (:use "COMMON-LISP"))
+(cl:in-package "WORK")
+```
+
+Then every record follows a tag line, `;;@` and its kind, then a keyword plist when there is something to mark:
+
+```lisp
+;;@input
+;; > load the batch
+
+;;@code
+(load-batch '(1 :bad 3))
+
+;;@output :debugger 1
+;; DEBUGGER 1  SIMPLE-ERROR: bad record :BAD
+;; ...
+
+;;@code :debugger 1
+0
+
+;;@input :answer t
+;; > yes
+
+;;@output
+;; => (1 NIL 3)
+```
+
+- Tag kinds: `input`, `code`, `output`, and `note` for harness notes (a failed model call, thinking with no code, a replay). Other `;;@` lines (`;;@think 3`) are part of the record.
+- `;;@code :debugger N`: the code was evaluated with the debugger at level N. A bare integer, `(frame-locals 0)` and `(restart-frame 1)` are debugger replies.
+- `;;@output :debugger N`: the evaluation left the debugger at level N. No key means level 0.
+- `;;@input :answer t`: an answer to `(read-line)`, given while the code record before it ran.
+- Input lines are written behind `;; > `, output and note lines behind `;; `, a blank line as the bare prefix. Code is written as it is. Each record is followed by one blank line. A record reads back exactly as it was in `*history*`.
+- `;;@code :restart-value t`: the reply gave a restart its value, after `; restart N NAME takes a value`. `;;@code :restart-answer t`: the reply answered a restart's own prompt, after `; restart N NAME asks: …`. Replay hands such a reply to the restart that waits for it, never to top level, and skips it when none waits.
+- Replay ignores keys it does not know, so later marks do not break old readers.
+- The log is for replay, not for `(load "session.lisp")`: forms that entered the debugger would enter it again.
+
+### Replay
+
+```
+bin/micro --replay DIR                 # rebuild the session in DIR, then go on as usual
+bin/micro --replay DIR --definitions   # definitions only
+```
+
+From Lisp: `(micro:with-session (s :model m :directory dir :replay :full) ...)`, or `(micro:replay-session s :mode :definitions)` on a session that has just started a fresh image. Both read the log in `s`'s directory.
+
+- A fresh image, no core: it works on every Lisp, and without `--save`.
+- The model is not called. Printed output from replayed code is dropped: not shown, not recorded.
+- `*history*` is rebuilt by appending the logged records in their order around the replayed code, as the session did. Code that edited `*history*` edits it again (full mode). After a replay of a session that left it alone, `*history*` is `equal` to what it was.
+- `*thinking*` starts empty: the provider's signed items are not in the log. The `;;@think` blocks stay in the code records.
+- The replay writes one `;;@note` to the log and adds nothing to `*history*`. The session then goes on in the same log, so a second crash replays the same way.
+- It never waits for the user. A `(read-line)` gets the answers recorded after its code record, in order, and end of file when they run out. The input hook is not called.
+
+`:full` (the default) evaluates every code record:
+
+- A record tagged `:debugger N` is a debugger reply. It runs as one when the replay is in the debugger, and is skipped when it is not.
+- After each record it evaluates, the replay compares its debugger level with the logged one. When they differ, that is a divergence: the replay signals `micro:replay-divergence` (a warning) and aborts the levels above the logged one. Restart `micro:stop-replay` stops the replay there, with the image as it is.
+- The warning carries the code record's text (`micro:replay-divergence-code`), the logged level (`micro:replay-divergence-logged-depth`) and the replay's level (`micro:replay-divergence-depth`). `muffle-warning` silences it; the replay goes on.
+
+`:definitions` evaluates only top-level forms whose operator is named `defun`, `defmacro`, `defgeneric`, `defmethod`, `defvar`, `defparameter`, `defconstant`, `defclass`, `defstruct`, `deftype`, `define-condition`, `defpackage`, `defsetf`, `define-compiler-macro`, `define-modify-macro`, `define-setf-expander`, `define-symbol-macro`, `define-method-combination`, `in-package` or `load` (by name, in any package). Debugger replies are skipped, and a debugger level a definition opens is aborted at once. Later definitions win, as they did in the session.
+
+`replay-session` returns a plist: `:mode`, `:records` (code records in the log), `:forms` (forms evaluated), `:skipped` (forms not evaluated), `:aborted` (debugger levels the replay aborted), `:divergences`. A missing log, or one without the format 1 header, signals `micro:replay-error` (a `micro:micro-error`).
+
 ## Running it
 
 You need Roswell and [cl-repo](https://github.com/egao1980/cl-repository). From a checkout:
@@ -132,7 +210,7 @@ bin/micro                      # interactive: a line is a prompt, !code goes to 
 bin/micro -p "your prompt"     # headless: printed output on stdout, code and values on stderr
 ```
 
-`bin/micro` runs `cl-repo run -- sbcl ... --eval (micro:main)` in the checkout, with the image in your current directory; `MICRO_LISP=ccl-bin` (or `ecl`, `abcl-bin`) picks another Lisp. Options: `-p PROMPT`, `--cwd DIR`, `--session-dir DIR`, `--save`, `--resume DIR` (see [Saving](#saving)). Sessions go to `~/.cl-stack-micro/sessions/` (or `$MICRO_HOME/sessions/`).
+`bin/micro` runs `cl-repo run -- sbcl ... --eval (micro:main)` in the checkout, with the image in your current directory; `MICRO_LISP=ccl-bin` (or `ecl`, `abcl-bin`) picks another Lisp. Options: `-p PROMPT`, `--cwd DIR`, `--session-dir DIR`, `--save`, `--resume DIR` (see [Saving](#saving)), `--replay DIR` and `--definitions` (see [After a crash](#after-a-crash)). Sessions go to `~/.cl-stack-micro/sessions/` (or `$MICRO_HOME/sessions/`).
 
 The model comes from the environment:
 
