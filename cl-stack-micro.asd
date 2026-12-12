@@ -1,9 +1,9 @@
 (defsystem "cl-stack-micro"
-  :version "0.4.0"
+  :version "0.4.1"
   :description "Micro agent harness on a live Lisp image: the model's whole reply is Lisp, evaluated over Slynk, with the debugger, history and system prompt as plain image state"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ((:version "repl-protocol" "0.7.0")
+  :depends-on ((:version "repl-protocol" "0.8.0")
                (:version "repl-backend-slynk" "0.3.0")
                (:version "process-protocol" "0.5.1")
                (:version "process-backend-uiop" "0.3.8")

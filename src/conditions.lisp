@@ -28,7 +28,8 @@ empty reply."))
              (format s "~a" (micro-error-message c))
              ;; the whole chain: repl-spawn-error hides the launch error
              (loop for e = (image-start-error-cause c)
-                     then (ignore-errors (slot-value e 'repl-protocol::cause))
+                     then (and (typep e 'repl:repl-connection-error)
+                               (repl:repl-connection-error-cause e))
                    for depth below 4
                    while e
                    do (format s "~% cause: ~a" e))))
