@@ -91,10 +91,19 @@ gave: :VALUES (printed strings, plus the *ERROR-OUTPUT* text as ERRORS),
 (defun remaining (deadline)
   (max 1 (ceiling (- deadline (get-internal-real-time)) internal-time-units-per-second)))
 
-(defun eval-form-text (session text deadline)
-  (with-timeout-interrupts ()
-    (classify-result (repl:repl-eval (session-connection session) (form-request text)
-                                     :package "WORK" :timeout (remaining deadline)))))
+(defun eval-form-text (session text deadline &key thread)
+  "Evaluate the form in TEXT as a REPL request; THREAD (an id) runs it there,
+else in a new request thread."
+  (let ((conn (session-connection session)))
+    (with-timeout-interrupts ()
+      (classify-result
+       (if thread
+           ;; repl-protocol has no thread option on REPL-EVAL
+           (repl-protocol::call-with-result
+            conn (list (repl-protocol::wsym "COMMON-LISP" "PROGN")
+                       (repl-protocol::with-buffer-syntax-form conn (repl-protocol::eval-form conn (form-request text))))
+            #'repl-protocol::parse-eval-values :package "WORK" :thread thread :timeout (remaining deadline))
+           (repl:repl-eval conn (form-request text) :package "WORK" :timeout (remaining deadline)))))))
 
 (defun follow-resumed (session thunk deadline)
   "Run THUNK (a restart-frame or return-from-frame) on the innermost level,
@@ -118,6 +127,32 @@ then collect what the interrupted request returns next."
         (unless (eq status :debug)
           (remhash request (repl-protocol::connection-parsers conn)))
         (classify-result (repl-protocol::result-from conn status value parser))))))
+
+(defparameter +frame-resume+ #+(or ecl abcl ccl) nil #-(or ecl abcl ccl) t
+  "Whether Slynk can restart or return from a frame on this Lisp: not on ECL,
+ABCL (no backend support) or CCL (%APPLY-IN-FRAME broken), cl-stack-micro#9.")
+
+(defparameter +eval-in-frame+ #+(or ecl abcl) :locals #-(or ecl abcl) :slynk
+  "How eval-in-frame runs: :SLYNK, Slynk's own; :LOCALS, a request in the
+debugger's thread with the frame's locals bound to their values. Slynk's ABCL
+backend has none, its ECL one crashes (cl-stack-micro#9).")
+
+(defun frame-op-unsupported (name)
+  (format nil "; ~(~a~) is not supported on ~a (Slynk, cl-stack-micro#9). The debugger level stays open: fix the cause, then invoke a restart, or abort and run the call again."
+          name (lisp-implementation-type)))
+
+(defun locals-eval-text (frame text)
+  "A form that evaluates the form in TEXT with FRAME's locals bound to their
+values, read and run in the debugger's thread. Copies, like CCL's own."
+  (format nil "(cl:let ((#1=#:vars (cl:remove-duplicates
+            (cl:loop for #2=#:l in (slynk-backend:frame-locals ~d)
+                     for #3=#:name = (cl:getf #2# :name)
+                     when (cl:and #3# (cl:symbolp #3#) (cl:not (cl:constantp #3#)))
+                       collect (cl:list #3# (cl:list 'cl:quote (cl:getf #2# :value))))
+            :key 'cl:car :from-end cl:t)))
+  (cl:eval (cl:list* 'cl:let #1# (cl:list 'cl:declare (cl:cons 'cl:ignorable (cl:mapcar 'cl:car #1#)))
+                     (cl:list (cl:read-from-string ~s)))))"
+          frame text))
 
 (defun debugger-command-result (session name args deadline)
   "Run a debugger operation. → (values kind data): kind :TEXT (a string) for
@@ -145,15 +180,22 @@ look-ups, else what the resumed request gave."
                                                        (shorten (princ-to-string (repl:frame-local-value l)) 300))))
                          "; no locals"))))
           (:eval-in-frame
-           (let ((v (repl:repl-eval-in-frame conn (first args) (second args) :package "WORK")))
-             (if (typep v 'repl:debugger-state)
-                 (values :debugger v)
-                 (values :text (format nil "=> ~a" (cap-text (princ-to-string v) *value-cap*))))))
+           (if (eq +eval-in-frame+ :locals)
+               (eval-form-text session (locals-eval-text (first args) (second args)) deadline
+                               :thread (repl:debugger-state-thread (repl:repl-debugger-state conn)))
+               (let ((v (repl:repl-eval-in-frame conn (first args) (second args) :package "WORK")))
+                 (if (typep v 'repl:debugger-state)
+                     (values :debugger v)
+                     (values :text (format nil "=> ~a" (cap-text (princ-to-string v) *value-cap*)))))))
           (:restart-frame
-           (follow-resumed session (lambda () (repl:repl-restart-frame conn (first args))) deadline))
+           (if +frame-resume+
+               (follow-resumed session (lambda () (repl:repl-restart-frame conn (first args))) deadline)
+               (values :text (frame-op-unsupported name))))
           (:return-from-frame
-           (follow-resumed session (lambda () (repl:repl-return-from-frame conn (first args) (second args)))
-                           deadline)))
+           (if +frame-resume+
+               (follow-resumed session (lambda () (repl:repl-return-from-frame conn (first args) (second args)))
+                               deadline)
+               (values :text (frame-op-unsupported name)))))
       (repl:repl-invalid-restart (e) (values :text (format nil "; ~a" e)))
       (repl:repl-not-in-debugger (e) (values :text (format nil "; ~a" e)))
       (repl:repl-remote-error (e) (values :text (format nil "; ~a" e))))))
