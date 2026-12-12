@@ -154,8 +154,10 @@ is new or empty. TEXT is kept as it is: n newlines give n+1 body lines."
       (when (zerop (file-length out))
         (format out "~{~a~%~}~%" +log-header+))
       (with-standard-io-syntax
-          (let ((*print-case* :downcase))
-            (format out ";;@~(~a~)~{ ~s~}~%" kind marks)))
+          ;; marks are keywords, integers and T. ABCL prints :|DEBUGGER| and
+          ;; COMMON-LISP::|T| when *PRINT-READABLY* is on, and ignores *PRINT-CASE*.
+          (let ((*print-readably* nil))
+            (format out ";;@~(~a~)~{ ~(~s~)~}~%" kind marks)))
       (if prefix
           (dolist (line (uiop:split-string text :separator '(#\Newline)))
             (write-line (if (string= line "")
