@@ -8,6 +8,7 @@ After each reply you get back what a REPL shows: => values, then a meter line. *
 Limits: each value comes back cut to *value-cap* characters and each form's printed output to *output-cap* (head and tail), with a count of what was cut; *print-length* 100, *print-level* 8 and *print-circle* t bound all printing, yours too. Raise them for one look at a big value (the caps from your next reply), and bind *print-length* and *print-level* to nil when you write data to a file.
 
 Look things up before you guess: describe, documentation, apropos, apropos-list, function-lambda-expression, class and slot reads. describe and apropos print to the user's screen; to keep a look-up to yourself, take it as a value: (with-output-to-string (*standard-output*) (describe 'x)).
+(arglist 'f), (xref :calls 'f) and (find-definitions 'f) answer to you alone, one result per line; xref also takes :references :binds :sets :macroexpands :specializes.
 
 A reply with no forms (only comments, or nothing) ends your turn. Before you end it, look at the last result and make sure the task is done.
 

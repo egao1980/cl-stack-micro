@@ -104,6 +104,23 @@ effect, a (read-line) answer and printed output.")
         (ok (has (micro:run-user-code s "*answer*") "=> \"forty-two\"")
             "a definition gets its recorded answer")))))
 
+(deftest replay-lookups
+  ;; look-ups (cl-stack-micro#21) replay as look-ups, in and out of the
+  ;; debugger, and never land in it as undefined functions
+  (let ((dir (test-directory)))
+    (micro:with-session (s :model (micro:make-scripted-model
+                                   (list "(defun h (x) (* 2 x)) (arglist 'h) (xref :calls 'h)"
+                                         "(error \"stop\")"
+                                         "(find-definitions 'h)"))
+                           :directory dir)
+      (micro:run-prompt s "go")
+      (repl-protocol:repl-disconnect (micro:session-connection s) :kill t))
+    (dolist (mode '(:full :definitions))
+      (micro:with-session (s :model (micro:make-scripted-model '()) :directory dir)
+        (let ((r (micro:replay-session s :mode mode)))
+          (ok (eql 0 (getf r :divergences)) (format nil "~(~a~): no divergence" mode))
+          (ok (has (micro:run-user-code s "(h 4)") "=> 8")))))))
+
 (deftest replay-restart-replies
   ;; 0.6.0: a reply that gives a restart its value, or answers the restart's
   ;; own prompt, is marked in the log and goes back to that restart

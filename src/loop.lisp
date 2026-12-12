@@ -140,6 +140,67 @@ values, read and run in the debugger's thread. Copies, like CCL's own."
                      (cl:list (cl:read-from-string ~s)))))"
           frame text))
 
+;;; Look-ups (cl-stack-micro#21)
+
+(defun xref-entry-line (entry)
+  "One line for ENTRY: its name, then where it is defined (file and line, or
+file and character position), or why not."
+  (let ((name (shorten (repl:xref-entry-name entry) 200))
+        (l (repl:xref-entry-location entry)))
+    (cond ((and (typep l 'repl:source-location) (repl:source-location-file l))
+           (let ((file (repl:source-location-file l))
+                 (line (repl:source-location-line l))
+                 (position (repl:source-location-position l)))
+             (cond (line (format nil "~a  ~a:~d" name file line))
+                   (position (format nil "~a  ~a (char ~d)" name file position))
+                   (t (format nil "~a  ~a" name file)))))
+          ((and (typep l 'repl:source-location) (repl:source-location-error l))
+           (format nil "~a  ; ~a" name (shorten (repl:source-location-error l) 200)))
+          (t name))))
+
+(defun lookup-text (connection name args)
+  "The answer to look-up NAME (LOOKUP-COMMAND) on CONNECTION, names read in
+WORK: one result per line, or a ; line."
+  (flet ((entries (list none)
+           (if list (format nil "~{~a~^~%~}" (mapcar #'xref-entry-line list)) none)))
+    (handler-case
+        (ecase name
+          (:arglist
+           (or (repl:repl-arglist connection (first args) :package "WORK")
+               (format nil "; no function or macro named ~a" (first args))))
+          (:find-definitions
+           (entries (repl:repl-find-definitions connection (first args) :package "WORK")
+                    (format nil "; no definitions of ~a" (first args))))
+          (:xref
+           (destructuring-bind (type target) args
+             (if (stringp type)
+                 (format nil "; xref type :~a is not one of ~{~s~^ ~}" type +xref-types+)
+                 (entries (repl:repl-xref connection type target :package "WORK")
+                          (format nil "; no ~(~s~) entries for ~a" type target))))))
+      (repl:repl-not-supported ()
+        (format nil "; ~(~a~) is not supported on ~a" name (lisp-implementation-type)))
+      (repl:repl-remote-error (e) (format nil "; ~a" e)))))
+
+(defun work-function-p (session name)
+  "True when the model has defined the symbol named after NAME (a keyword)
+in WORK as a function or macro: then its form is ordinary code."
+  (image-call session (format nil "(cl:let ((#2=#:s (cl:find-symbol ~s \"WORK\"))) (cl:and #2# (cl:fboundp #2#) cl:t))"
+                              (symbol-name name))))
+
+(defun form-command (session form forms)
+  "→ (values name args) when the harness runs FORM (of FORMS, the reply)
+itself: a debugger operation while the debugger is open, or a look-up the
+model has not defined in WORK. Else NIL."
+  (multiple-value-bind (name args)
+      (and (plusp (session-debug-depth session))
+           (or (null (rest forms)) (not (integerp (form-value form))))
+           (debugger-command form))
+    (if name
+        (values name args)
+        (multiple-value-bind (name args) (lookup-command form)
+          (when (and name (not (work-function-p session name)))
+            (values name args))))))
+
 ;;; Restart values (cl-stack-micro#15). A restart that takes arguments
 ;;; (RESTART-WANTS-VALUE-P) is not invoked at once: the harness asks the
 ;;; model for the value, and the forms of its next reply go to the restart
@@ -314,8 +375,9 @@ next reply; any other is invoked. → like DEBUGGER-COMMAND-RESULT."
     (format nil "; restart ~a not invoked: the debugger level stays open" (second pending))))
 
 (defun debugger-command-result (session name args deadline)
-  "Run a debugger operation. → (values kind data): kind :TEXT (a string) for
-look-ups, else what the resumed request gave."
+  "Run a debugger operation or a look-up (FORM-COMMAND). → (values kind data):
+kind :TEXT (a string) for frame look-ups, :LOOKUP (a string for the model
+alone) for look-ups, else what the resumed request gave."
   (let ((conn (session-connection session))
         (repl:*repl-timeout* (remaining deadline)))
     (handler-case
@@ -354,7 +416,18 @@ look-ups, else what the resumed request gave."
            (if +frame-resume+
                (with-timeout-interrupts ()
                  (classify-result (repl:repl-return-from-frame conn (first args) (second args))))
-               (values :text (frame-op-unsupported name)))))
+               (values :text (frame-op-unsupported name))))
+          ((:arglist :xref :find-definitions)
+           ;; a backend can fail inside the image and open a debugger level there
+           ;; (Slynk's ECL find-definitions); it is not the model's: abort it
+           (let* ((depth (session-debug-depth session))
+                  (text (lookup-text conn name args))
+                  (state (and (> (session-debug-depth session) depth) (repl:repl-debugger-state conn))))
+             (when state
+               (abort-debugger-levels session :to depth)
+               (setf text (format nil "; ~(~a~) failed in the image: ~a" name
+                                  (shorten (repl:debugger-state-condition state) 300))))
+             (values :lookup (cap-text text (session-last-value-cap session))))))
       (repl:repl-invalid-restart (e) (values :text (format nil "; ~a" e)))
       (repl:repl-not-in-debugger (e) (values :text (format nil "; ~a" e)))
       (repl:repl-remote-error (e) (values :text (format nil "; ~a" e))))))
@@ -392,6 +465,7 @@ given to the restart instead of evaluated at top level."
                      (ecase kind
                        (:values (emit (value-lines data (session-last-value-cap session))) nil)
                        (:text (emit data) nil)
+                       (:lookup (emit data :printed t) nil)
                        (:aborted (emit (format nil "; aborted~@[: ~a~]" data)) nil)
                        (:read
                         (emit data)
@@ -420,10 +494,7 @@ given to the restart instead of evaluated at top level."
                   (loop for (form . rest) on forms
                         do (start-capture session)
                            (multiple-value-bind (kind data errors)
-                               (multiple-value-bind (name args)
-                                   (and (plusp (session-debug-depth session))
-                                        (or (null (rest forms)) (not (integerp (form-value form))))
-                                        (debugger-command form))
+                               (multiple-value-bind (name args) (form-command session form forms)
                                  (if name
                                      (debugger-command-result session name args deadline)
                                      (eval-form-text session (form-text form) deadline)))

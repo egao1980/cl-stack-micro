@@ -2,7 +2,7 @@
 
 A micro agent harness where the model talks to a live Common Lisp image and nothing else.
 
-**Status: alpha, 0.5.0.** The loop, the debugger, the terminal front end and saving the image work and have tests. It runs on SBCL, CCL, ECL and ABCL ([Lisps](#lisps)). Claude does most of the typing here, I steer.
+**Status: alpha, 0.8.0.** The loop, the debugger, the terminal front end and saving the image work and have tests. It runs on SBCL, CCL, ECL and ABCL ([Lisps](#lisps)). Claude does most of the typing here, I steer.
 
 I wanted to see how small a harness can get when the language already has a REPL, a debugger with restarts, and images you can save. Other small harnesses return an error as traceback text after the stack is gone. A Lisp image stops with the stack still live, so the model can fix the function and carry on from where it broke.
 
@@ -52,6 +52,7 @@ All of it is plain data the model can change with ordinary code. The image start
 - A cut keeps the head and the tail and says how much went: `; … 48002 characters cut …` in printed output, `; … 3002 more characters cut` after a value.
 - The user's screen shows the first 20000 characters of one form's printed output, then `; … N characters of printed output not shown …` and the last part (`micro:*display-cap*`, or `:display-cap` of `make-session`; NIL shows all). Headless stdout is the result and is not cut.
 - Look-ups are forms: `describe`, `documentation`, `apropos`. The ones that print go to the user's screen; `(with-output-to-string (*standard-output*) (describe 'x))` keeps one for the model alone. `+system+` says so.
+- Look-ups Common Lisp has no function for are forms named after the [repl-protocol](https://github.com/egao1980/repl-protocol) operation, as in the debugger, and work at any time: `(arglist 'f)`, `(xref :calls 'f)` and `(find-definitions 'f)`. See [Look-ups](#look-ups).
 - `(read-line)` asks the user and returns the answer.
 - A meter line follows every turn: context size, cached share, cost when known, time, heap, debugger level.
 
@@ -77,6 +78,22 @@ frames:   0 (PARSE-DATE "2026-13-01") 1 (PARSE-RECORD …) 2 (LOAD-BATCH …)
 - An empty reply leaves the restart: the debugger level stays as it was. An error in the value form opens one level deeper.
 - Frame work uses the protocol's own operations by name: `(backtrace 0 20)`, `(frame-locals 1)`, `(eval-in-frame 1 "…")`, `(restart-frame 1)`, `(return-from-frame 1 "…")`.
 - A timeout is an interrupt, so the model lands in the debugger where the code was stuck.
+
+## Look-ups
+
+Three forms go to repl-protocol instead of the image, in or out of the debugger:
+
+| Form | Operation | Answer |
+|------|-----------|--------|
+| `(arglist 'f)` | `repl-arglist` | The lambda list: `(HELPER X)` |
+| `(xref :calls 'f)` | `repl-xref` | One caller per line, with its file and line (or character position, [repl-protocol#47](https://github.com/egao1980/repl-protocol/issues/47)). Types: `:calls` `:references` `:binds` `:sets` `:macroexpands` `:specializes` |
+| `(find-definitions 'f)` | `repl-find-definitions` | One definition per line, with its file and line, or `; …` when it has no source file |
+
+- The answer goes to the model alone, as output after the form, cut to `*value-cap*`. Nothing reaches the user's screen.
+- Arguments are literals: a quoted symbol or a string, and a keyword for the xref type. Names are read in `WORK`; `'cl:mapcar` names another package. Any other shape (`(arglist #'f)`, `(arglist name)`) is ordinary code.
+- A function or macro of that name the model defines in `WORK` wins: then the form is ordinary code.
+- No answer is a `;` line: `; no function or macro named F`, `; no :calls entries for F`, `; xref type :WHO is not one of …`. A look-up the Lisp or backend cannot do answers `; xref is not supported on …`. One that fails inside the image (Slynk's `find-definitions` on ECL for a function with no source file) answers `; find-definitions failed in the image: …`, and the debugger level it opened there is aborted.
+- `describe`, `documentation`, `apropos` and `macroexpand` are Common Lisp functions and stay ordinary code.
 
 ## The user can type code too
 
@@ -193,10 +210,11 @@ From Lisp: `(micro:with-session (s :model m :directory dir :replay :full) ...)`,
 `:full` (the default) evaluates every code record:
 
 - A record tagged `:debugger N` is a debugger reply. It runs as one when the replay is in the debugger, and is skipped when it is not.
+- [Look-ups](#look-ups) (`(arglist 'f)`, `(xref :calls 'f)`, `(find-definitions 'f)`) run as look-ups, in or out of the debugger; their answers are dropped like printed output.
 - After each record it evaluates, the replay compares its debugger level with the logged one. When they differ, that is a divergence: the replay signals `micro:replay-divergence` (a warning) and aborts the levels above the logged one. Restart `micro:stop-replay` stops the replay there, with the image as it is.
 - The warning carries the code record's text (`micro:replay-divergence-code`), the logged level (`micro:replay-divergence-logged-depth`) and the replay's level (`micro:replay-divergence-depth`). `muffle-warning` silences it; the replay goes on.
 
-`:definitions` evaluates only top-level forms whose operator is named `defun`, `defmacro`, `defgeneric`, `defmethod`, `defvar`, `defparameter`, `defconstant`, `defclass`, `defstruct`, `deftype`, `define-condition`, `defpackage`, `defsetf`, `define-compiler-macro`, `define-modify-macro`, `define-setf-expander`, `define-symbol-macro`, `define-method-combination`, `in-package` or `load` (by name, in any package). Debugger replies are skipped, and a debugger level a definition opens is aborted at once. Later definitions win, as they did in the session.
+`:definitions` evaluates only top-level forms whose operator is named `defun`, `defmacro`, `defgeneric`, `defmethod`, `defvar`, `defparameter`, `defconstant`, `defclass`, `defstruct`, `deftype`, `define-condition`, `defpackage`, `defsetf`, `define-compiler-macro`, `define-modify-macro`, `define-setf-expander`, `define-symbol-macro`, `define-method-combination`, `in-package` or `load` (by name, in any package). Debugger replies and look-ups are skipped, and a debugger level a definition opens is aborted at once. Later definitions win, as they did in the session.
 
 `replay-session` returns a plist: `:mode`, `:records` (code records in the log), `:forms` (forms evaluated), `:skipped` (forms not evaluated), `:aborted` (debugger levels the replay aborted), `:divergences`. A missing log, or one without the format 1 header, signals `micro:replay-error` (a `micro:micro-error`).
 

@@ -41,6 +41,32 @@
     (ok (equal (cmd "(foo:restart-frame 3)") '(nil)))
     (ok (equal (cmd "(+ 1 2)") '(nil)))))
 
+(deftest lookup-commands
+  (flet ((cmd (text)
+           (multiple-value-list (micro::lookup-command (first (micro:split-forms text))))))
+    (ok (equal (cmd "(arglist 'foo)") '(:arglist ("FOO"))))
+    (ok (equal (cmd "(arglist \"foo\")") '(:arglist ("foo"))))
+    (ok (equal (cmd "(arglist 'cl:mapcar)") '(:arglist ("CL::MAPCAR"))))
+    (ok (equal (cmd "(find-definitions 'foo)") '(:find-definitions ("FOO"))))
+    (ok (equal (cmd "(xref :calls 'foo)") '(:xref (:calls "FOO"))))
+    (ok (equal (cmd "(xref :specializes \"foo\")") '(:xref (:specializes "foo"))))
+    (ok (equal (cmd "(xref :who 'foo)") '(:xref ("WHO" "FOO"))) "an unknown type is answered")
+    (testing "any other shape is ordinary code"
+      (ok (equal (cmd "(arglist #'foo)") '(nil)))
+      (ok (equal (cmd "(arglist foo)") '(nil)))
+      (ok (equal (cmd "(arglist 'foo 'bar)") '(nil)))
+      (ok (equal (cmd "(xref 'foo)") '(nil)))
+      (ok (equal (cmd "(xref calls 'foo)") '(nil)))
+      (ok (equal (cmd "(foo:arglist 'x)") '(nil)))
+      (ok (equal (cmd "(describe 'x)") '(nil))))))
+
+(deftest lookup-not-supported
+  ;; a connection with no backend: every operation refuses
+  (let ((conn (make-instance 'repl-protocol:repl-connection)))
+    (ok (search "; arglist is not supported on" (micro::lookup-text conn :arglist '("FOO"))))
+    (ok (search "; xref is not supported on" (micro::lookup-text conn :xref '(:calls "FOO"))))
+    (ok (search "; xref type :WHO is not one of" (micro::lookup-text conn :xref '("WHO" "FOO"))))))
+
 (deftest records-to-turns
   (let ((turns (micro:records-to-turns
                 "sys"
@@ -79,7 +105,8 @@
 (deftest system-prompt-limits-and-lookups
   (ok (search "*value-cap*" micro:+system-prompt+))
   (ok (search "apropos" micro:+system-prompt+))
-  (ok (search "(with-output-to-string (*standard-output*) (describe" micro:+system-prompt+)))
+  (ok (search "(with-output-to-string (*standard-output*) (describe" micro:+system-prompt+))
+  (ok (search "(arglist 'f), (xref :calls 'f) and (find-definitions 'f)" micro:+system-prompt+)))
 
 (defun escape-free-p (text) (not (find (code-char 27) text)))
 

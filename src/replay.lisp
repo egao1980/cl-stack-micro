@@ -145,11 +145,7 @@ the levels above the logged one are aborted. Writes one ;;@note to the log.
                             (multiple-value-bind (kind data)
                                 (progn
                                   (start-capture session)
-                                  (multiple-value-bind (name args)
-                                      (and (plusp (session-debug-depth session))
-                                           (or (null (rest list))
-                                               (not (integerp (form-value form))))
-                                           (debugger-command form))
+                                  (multiple-value-bind (name args) (form-command session form list)
                                     (if name
                                         (debugger-command-result session name args deadline)
                                         (eval-form-text session (form-text form) deadline))))
