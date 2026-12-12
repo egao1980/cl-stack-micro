@@ -4,15 +4,16 @@
 ;;; headless prompt.
 
 (defun make-session (&key model directory (cwd (uiop:getcwd)) command
-                          (system-prompt +system-prompt+) save-p
-                          output-hook display-hook input-hook)
-  "A session that has not started its image yet (START-SESSION)."
+                       (system-prompt +system-prompt+) save-p
+                       output-hook display-hook input-hook (display-cap *display-cap*))
+  "A session that has not started its image yet (START-SESSION). DISPLAY-CAP:
+characters of one form's printed output the output hook gets (NIL: all)."
   (let ((dir (uiop:ensure-directory-pathname (or directory (new-session-directory)))))
     (ensure-directories-exist dir)
     (make-instance 'session :directory dir :cwd cwd :command command
                             :model model :system-prompt system-prompt :save-p save-p
                             :output-hook output-hook :display-hook display-hook
-                            :input-hook input-hook)))
+                            :input-hook input-hook :display-cap display-cap)))
 
 (defun start-session (session &key resume)
   "Start SESSION's image: a fresh one, or with RESUME the core saved in the
@@ -63,7 +64,9 @@ code, values and meters to standard error. → :DONE, :DEBUGGER or :MAX-STEPS."
   (multiple-value-bind (output display input)
       (terminal-hooks *standard-output* *error-output* :headless t)
     (with-session (s :model (or model (model-from-env)) :directory directory :resume resume
-                     :save-p save-p :output-hook output :display-hook display :input-hook input)
+                     :save-p save-p :output-hook output :display-hook display :input-hook input
+                     ;; stdout is the result: printed output goes there whole
+                     :display-cap nil)
       (funcall display :rule "turn 1")
       (funcall display :input prompt)
       (run-prompt s prompt))))

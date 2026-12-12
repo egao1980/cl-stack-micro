@@ -12,6 +12,18 @@
 (defparameter +default-timeout+ 60
   "*TIMEOUT* in a new image: seconds one reply may run.")
 
+(defparameter +default-value-cap+ 2000
+  "WORK::*VALUE-CAP* in a new image: characters of one printed value the model
+gets.")
+
+(defparameter +default-output-cap+ 6000
+  "WORK::*OUTPUT-CAP* in a new image: characters of printed output the model
+gets per form, head and tail.")
+
+(defvar *display-cap* 20000
+  "Characters of one form's printed output shown live to the user; the rest
+is a note and the last part. NIL shows all. A new session's default.")
+
 (defclass session ()
   ((directory :initarg :directory :reader session-directory)
    (cwd :initarg :cwd :reader session-cwd
@@ -26,6 +38,8 @@
    (last-system :initform nil :accessor session-last-system)
    (last-history :initform '() :accessor session-last-history)
    (last-timeout :initform +default-timeout+ :accessor session-last-timeout)
+   (last-value-cap :initform +default-value-cap+ :accessor session-last-value-cap)
+   (last-output-cap :initform +default-output-cap+ :accessor session-last-output-cap)
    (last-thinking :initform '() :accessor session-last-thinking
                   :documentation "*THINKING* entries: (id :provider p :model m :item part-state).")
    (think-counter :initform 0 :accessor session-think-counter
@@ -43,6 +57,16 @@
    (inputs :initform '() :accessor session-inputs
            :documentation "Answers the user gave to (read-line) during an evaluation, newest first.")
    (evaluating :initform nil :accessor session-evaluating)
+   (display-cap :initarg :display-cap :initform *display-cap* :accessor session-display-cap
+                :documentation "Characters of one form's printed output the output hook gets, or NIL.")
+   (display-shown :initform 0 :accessor session-display-shown
+                  :documentation "Characters of this form's output the output hook got.")
+   (display-hidden :initform 0 :accessor session-display-hidden
+                   :documentation "Characters of this form's output held back from it.")
+   (display-tail :initform "" :accessor session-display-tail
+                 :documentation "The last of the held-back output, shown when the form ends.")
+   (display-open-line :initform nil :accessor session-display-open-line
+                      :documentation "True when the shown output ends mid-line.")
    ;; hooks
    (output-hook :initarg :output-hook :initform nil :accessor session-output-hook
                 :documentation "(lambda (text)): printed output from the image, as it arrives.")

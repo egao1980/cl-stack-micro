@@ -2,12 +2,6 @@
 
 ;;; Output text as a REPL shows it.
 
-(defparameter *output-cap* 6000
-  "Characters of printed output the model gets per reply.")
-
-(defparameter *value-cap* 2000
-  "Characters of one printed value the model gets.")
-
 (defparameter *debugger-frames* 8
   "Frames shown in a debugger block.")
 
@@ -17,9 +11,28 @@
       text
       (format nil "~a~&; … ~d more ~a cut" (subseq text 0 cap) (- (length text) cap) what)))
 
-(defun value-lines (values)
+(defun cap-middle (text cap)
+  "TEXT cut to about CAP characters: a third from the head, two thirds from
+the tail (the end of a build or a test run is often what matters), on line
+boundaries where there are some, with the count of what was cut between."
+  (if (<= (length text) cap)
+      text
+      (let* ((head-end (floor cap 3))
+             (tail-start (- (length text) (- cap head-end)))
+             (head-nl (position #\Newline text :end head-end :from-end t))
+             (tail-nl (position #\Newline text :start tail-start)))
+        (when (and head-nl (> head-nl (floor head-end 2)))
+          (setf head-end (1+ head-nl)))
+        (when (and tail-nl (< (- tail-nl tail-start) (floor (- cap head-end) 2)))
+          (setf tail-start (1+ tail-nl)))
+        (format nil "~a~&; … ~d characters cut …~%~a"
+                (subseq text 0 head-end) (- tail-start head-end) (subseq text tail-start)))))
+
+(defun value-lines (values &optional (cap +default-value-cap+))
+  "=> lines for VALUES (printed strings; the image already cut them to its
+*VALUE-CAP*, CAP is the harness's backstop)."
   (if values
-      (format nil "~{=> ~a~^~%~}" (mapcar (lambda (v) (cap-text v *value-cap*)) values))
+      (format nil "~{=> ~a~^~%~}" (mapcar (lambda (v) (cap-text v (+ cap 100))) values))
       "; no values"))
 
 (defun shorten (text n)
