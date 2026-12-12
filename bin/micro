@@ -1,14 +1,25 @@
 #!/bin/sh
 # micro: start cl-stack-micro from this checkout through cl-repo.
 # The image works in the directory you start it from.
+# MICRO_LISP=<roswell impl> (ccl-bin, ecl, abcl-bin, ...) runs another Lisp.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 cwd=$(pwd)
 cd "$here"
-exec cl-repo run -- sbcl --noinform --non-interactive \
-  --eval '(handler-bind ((warning (function muffle-warning)))
-            (let ((*standard-output* (make-broadcast-stream))
-                  (*error-output* (make-broadcast-stream)))
-              (asdf:load-system "cl-stack-micro")))' \
-  --eval '(micro:main)' \
-  --end-toplevel-options --cwd "$cwd" "$@"
+load='(handler-bind ((warning (function muffle-warning)))
+        (let ((*standard-output* (make-broadcast-stream))
+              (*error-output* (make-broadcast-stream)))
+          (asdf:load-system "cl-stack-micro")))'
+if [ -z "${MICRO_LISP:-}" ]; then
+  exec cl-repo run -- sbcl --noinform --non-interactive \
+    --eval "$load" --eval '(micro:main)' \
+    --end-toplevel-options --cwd "$cwd" "$@"
+fi
+# other Lisps: the arguments go in as a Lisp list of strings
+args=""
+for a in --cwd "$cwd" "$@"; do
+  q=$(printf '%s' "$a" | sed 's/\\/\\\\/g; s/"/\\"/g')
+  args="$args \"$q\""
+done
+exec cl-repo run -- ros -L "$MICRO_LISP" +Q run -- \
+  --eval "$load" --eval "(micro:main (list$args))"

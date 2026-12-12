@@ -2,11 +2,11 @@
 
 A micro agent harness where the model talks to a live Common Lisp image and nothing else.
 
-**Status: alpha, 0.2.0.** The loop, the debugger, the terminal front end and saving the image work and have tests. It runs on SBCL only. Claude does most of the typing here, I steer.
+**Status: alpha, 0.3.0.** The loop, the debugger, the terminal front end and saving the image work and have tests. It runs on SBCL, CCL, ECL and ABCL ([Lisps](#lisps)). Claude does most of the typing here, I steer.
 
 I wanted to see how small a harness can get when the language already has a REPL, a debugger with restarts, and images you can save. Other small harnesses return an error as traceback text after the stack is gone. A Lisp image stops with the stack still live, so the model can fix the function and carry on from where it broke.
 
-**It is not sandboxed.** The model's code runs in an SBCL process with your rights. Run it where that is fine.
+**It is not sandboxed.** The model's code runs in a Lisp process with your rights. Run it where that is fine.
 
 ## Prior art
 
@@ -78,9 +78,8 @@ A line that starts with `!` goes straight to the image and skips the model:
 => 12
 ```
 
-- It is recorded as `code` plus `output`, the same as the agent's code.
-- No model turn runs. The model sees both records on its next turn.
-- It works in the debugger as well.
+- Recorded as `code` plus `output`, like the agent's code; the model sees both next turn.
+- No model turn runs. Works in the debugger too.
 
 ## The starting prompt
 
@@ -91,19 +90,32 @@ A line that starts with `!` goes straight to the image and skips the model:
 - write source files, `compile-file` and `load` them;
 - get libraries through `cl-repo`.
 
+## Lisps
+
+The image is the harness's own Lisp.
+
+| Lisp | Tests | Debugger | Save |
+|------|-------|----------|------|
+| SBCL | all | all | yes |
+| CCL 1.14 | 1 skipped | no `restart-frame` | yes |
+| ECL 26.5.5 | 4 skipped | no `restart-frame`, `eval-in-frame` | no |
+| ABCL 1.9.3 | 4 skipped | no `restart-frame`, `eval-in-frame` | no |
+
+Debugger gaps are Slynk's ([#9](https://github.com/egao1980/cl-stack-micro/issues/9)). ECL shows no heap; ABCL talks HTTP through `java.net.http`, and Ctrl-C ends it.
+
 ## Saving
 
 The session is the image, so a saved core is the whole session: history, prompt, definitions.
 
-- With `--save`, the image is saved after every turn that ends idle (never inside the debugger) as `image.core` in the session directory.
-- SBCL will not save with other threads running, and Slynk has threads. So the image's main thread stops Slynk, ends the other threads and calls `save-lisp-and-die`. The harness then starts the new core and reconnects. Each save is a full core, about 45 MB.
+- `--save` writes `image.core` to the session directory after each turn that ends idle (never in the debugger).
+- SBCL saves only with one thread: the image's main thread stops Slynk and the other threads, then calls `save-lisp-and-die`. CCL's `save-application` does this itself. The harness starts the new core and reconnects. A save is a full core, about 45 MB.
 - `--resume DIR` starts from the core in DIR.
-- Not on Windows yet ([#5](https://github.com/egao1980/cl-stack-micro/issues/5)): there the main thread cannot be interrupted out of its stdin read, so `--save` reports that and goes on without saving.
-- The text log is there either way: every record is appended to `session.lisp` in the session directory, input and output as comments, code as code. Thinking goes there too, as `;;@think` blocks.
+- SBCL and CCL only, not on Windows yet ([#5](https://github.com/egao1980/cl-stack-micro/issues/5)). Elsewhere `--save` says so and goes on.
+- Either way every record goes to `session.lisp` there: input and output as comments, code as code, thinking as `;;@think` blocks.
 
 ## Running it
 
-You need SBCL through Roswell and [cl-repo](https://github.com/egao1980/cl-repository). From a checkout:
+You need Roswell and [cl-repo](https://github.com/egao1980/cl-repository). From a checkout:
 
 ```
 cl-repo sync
@@ -111,7 +123,7 @@ bin/micro                      # interactive: a line is a prompt, !code goes to 
 bin/micro -p "your prompt"     # headless: printed output on stdout, code and values on stderr
 ```
 
-`bin/micro` runs `cl-repo run -- sbcl ... --eval (micro:main)` in the checkout and points the image at the directory you started it from. Options: `-p PROMPT`, `--cwd DIR`, `--session-dir DIR`, `--save`, `--resume DIR` (see [Saving](#saving)). Sessions go to `~/.cl-stack-micro/sessions/` (or `$MICRO_HOME/sessions/`).
+`bin/micro` runs `cl-repo run -- sbcl ... --eval (micro:main)` in the checkout, with the image in your current directory; `MICRO_LISP=ccl-bin` (or `ecl`, `abcl-bin`) picks another Lisp. Options: `-p PROMPT`, `--cwd DIR`, `--session-dir DIR`, `--save`, `--resume DIR` (see [Saving](#saving)). Sessions go to `~/.cl-stack-micro/sessions/` (or `$MICRO_HOME/sessions/`).
 
 The model comes from the environment:
 
@@ -152,9 +164,9 @@ and on stderr:
 meter: ctx 736/1.0M · cached 0% · $0.01 · 4s · heap 125M
 ```
 
-The system prompt is under the minimum cacheable size, so the first call shows 0% cached. Later calls in a session read the prefix from cache.
+The prompt is below the cacheable minimum, so the first call shows 0% cached.
 
-Libraries: the model installs with `cl-repo install`. The image does not see a new install by itself, so the prompt tells it to push the install directory onto `asdf:*central-registry*` before `asdf:load-system`.
+Libraries: the model runs `cl-repo install`, then pushes the install directory onto `asdf:*central-registry*` before `asdf:load-system`.
 
 ## What the screen shows
 
@@ -194,7 +206,7 @@ The model's reasoning stays in the session and goes back to it on later turns.
 
 What editing history costs, on Claude: a thinking block is bound to everything before it, `system` and every earlier message, byte for byte. Appending is free. Editing or deleting an earlier record, or changing `*system*`, makes the API drop every stored block after the change. Deleting `*thinking*` entries is fine when it is the oldest ones first, the newest ones, or all of them; one in the middle drops the ones after it. Micro asks for `drop_block` (beta `thinking-binding-controls-2026-08-01`), so a drop is never an error: you get one harness note and your meter shows `thinking dropped N`. Neither goes into `*history*`. Trimming `*history*` to save context is still allowed; the model just loses its older reasoning.
 
-Why: in 0.1 the thinking was shown and logged but kept out of `*history*`, because replaying Claude's summaries as plain assistant text got the next call refused (`reasoning_extraction`). The signed blocks avoid that. A refusal is now its own error, with its category.
+Why: replaying Claude's summaries as plain assistant text got calls refused (`reasoning_extraction`); signed blocks avoid that. A refusal is its own error, with its category.
 
 ## From Lisp
 
@@ -211,7 +223,6 @@ Why: in 0.1 the thinking was shown and logged but kept out of `*history*`, becau
 
 - `(invoke …)`: a nested loop on a forked core, in its own package.
 - Confinement of the image.
-- Saving on Windows ([#5](https://github.com/egao1980/cl-stack-micro/issues/5)).
 - Thinking replay for api.openai.com through the Responses API ([#6](https://github.com/egao1980/cl-stack-micro/issues/6)).
 - A comparison against bash-only and a full toolset.
 

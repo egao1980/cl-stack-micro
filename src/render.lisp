@@ -26,17 +26,38 @@
   (let ((one (substitute #\Space #\Newline text)))
     (if (> (length one) n) (concatenate 'string (subseq one 0 (- n 1)) "…") one)))
 
+(defun debugger-frame-p (frame)
+  "True for the debugger's own frames above the error: Slynk's on ECL
+(DEBUG-IN-EMACS, INVOKE-SLY-DEBUGGER, LAMBDA2072, ...), INVOKE-DEBUGGER and
+the ERROR call on ABCL."
+  (let ((d (repl:frame-info-description frame)))
+    (or (member d '("DEBUG-IN-EMACS" "INVOKE-SLY-DEBUGGER" "CALL-WITH-DEBUGGER-HOOK"
+                    "SLYNK-DEBUGGER-HOOK")
+                :test #'string=)
+        (and (> (length d) 6) (string= "LAMBDA" d :end2 6)
+             (every #'digit-char-p (subseq d 6)))
+        (some (lambda (head) (and (> (length d) (length head)) (string= head d :end2 (length head))))
+              '("(INVOKE-DEBUGGER " "(ERROR " "(CERROR ")))))
+
 (defun harness-frame-p (frame)
-  "True for the frames of the harness's own wrapper, SBCL's EVAL and Slynk's
-request machinery: the user's frames end where these start."
+  "True for the frames of the harness's own wrapper, the image's EVAL and
+Slynk's request machinery: the user's frames end where these start."
   (let ((d (repl:frame-info-description frame)))
     (some (lambda (marker) (search marker d))
-          '("\"top level form\"" "SB-C::%COMPILE-IN-LEXENV" "SB-C:EVAL-WITH-COMPILE"
-            "SB-IMPL::%SIMPLE-EVAL" "SB-INT:SIMPLE-EVAL-IN-LEXENV" "(EVAL " "SLYNK"))))
+          '("\"top level form\"" "SLYNK" "(EVAL "
+            ;; SBCL
+            "SB-C::%COMPILE-IN-LEXENV" "SB-C:EVAL-WITH-COMPILE"
+            "SB-IMPL::%SIMPLE-EVAL" "SB-INT:SIMPLE-EVAL-IN-LEXENV"
+            ;; CCL: the wrapper's frames have no name
+            "(NIL #<Unknown Arguments>)" "CCL::CHEAP-EVAL"
+            ;; ECL: the evaluated form
+            "#<bytecompiled-function BYTECODES "
+            ;; ABCL
+            "(SYSTEM::%EVAL "))))
 
 (defun debugger-block (state depth)
   "The block the model sees for STATE at DEPTH pending levels."
-  (let* ((frames (repl:debugger-state-frames state))
+  (let* ((frames (member-if-not #'debugger-frame-p (repl:debugger-state-frames state)))
          (user (or (loop for f in frames until (harness-frame-p f) collect f)
                    (subseq frames 0 (min 2 (length frames))))))
     (with-output-to-string (s)

@@ -31,15 +31,21 @@ MICRO_THEME is not plain."
        (terminal-stream-p stream)))
 
 (defun terminal-stream-p (stream)
-  #+sbcl (ignore-errors
-          (let ((s (if (typep stream 'synonym-stream)
-                       (symbol-value (synonym-stream-symbol stream))
-                       stream)))
-            (when (typep s 'two-way-stream) (setf s (two-way-stream-output-stream s)))
-            (and (typep s 'sb-sys:fd-stream)
-                 (= 1 (sb-unix:unix-isatty (sb-sys:fd-stream-fd s))))))
-  #-sbcl (declare (ignore stream))
-  #-sbcl nil)
+  "True when STREAM writes to a terminal. ABCL: never."
+  #+(or sbcl ccl ecl)
+  (ignore-errors
+    (let ((s (if (typep stream 'synonym-stream)
+                 (symbol-value (synonym-stream-symbol stream))
+                 stream)))
+      (when (typep s 'two-way-stream) (setf s (two-way-stream-output-stream s)))
+      #+sbcl (and (typep s 'sb-sys:fd-stream)
+                  (= 1 (sb-unix:unix-isatty (sb-sys:fd-stream-fd s))))
+      #+ccl (let ((fd (ccl::stream-device s :output)))
+              (and (integerp fd) (ccl::isatty fd) t))
+      #+ecl (let ((fd (ext:file-stream-fd s)))
+              (and (integerp fd) (= 1 (cffi:foreign-funcall "isatty" :int fd :int))))))
+  #-(or sbcl ccl ecl) (declare (ignore stream))
+  #-(or sbcl ccl ecl) nil)
 
 (defun paint (part text colour)
   "TEXT in PART's style when COLOUR."

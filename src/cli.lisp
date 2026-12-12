@@ -87,7 +87,7 @@ shown again under it; on a terminal the typed line is replaced."
           (write-string (paint :prompt "> " colour))
           (finish-output)
           (let ((line (handler-case (read-line *standard-input* nil nil)
-                        #+sbcl (sb-sys:interactive-interrupt () ""))))
+                        (interactive-interrupt () ""))))
             (unless line (terpri) (return))
             (let* ((line (trim-blank line))
                    (code-p (and (plusp (length line)) (char= (char line 0) #\!))))
@@ -96,8 +96,7 @@ shown again under it; on a terminal the typed line is replaced."
                 (funcall display :rule (if code-p "you, code" (format nil "turn ~d" (incf turn))))
                 (funcall display :input line)
                 (handler-case
-                    (handler-bind (#+sbcl
-                                   (sb-sys:interactive-interrupt
+                    (handler-bind ((interactive-interrupt
                                      (lambda (c)
                                        (declare (ignore c))
                                        (unless (session-evaluating s)

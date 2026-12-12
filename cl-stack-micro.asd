@@ -1,25 +1,28 @@
 (defsystem "cl-stack-micro"
-  :version "0.2.0"
+  :version "0.3.0"
   :description "Micro agent harness on a live Lisp image: the model's whole reply is Lisp, evaluated over Slynk, with the debugger, history and system prompt as plain image state"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ((:version "repl-protocol" "0.5.0")
+  :depends-on ((:version "repl-protocol" "0.7.0")
                (:version "repl-backend-slynk" "0.3.0")
                (:version "process-protocol" "0.5.1")
-               (:version "process-backend-uiop" "0.3.5")
+               (:version "process-backend-uiop" "0.3.8")
                (:version "llm-protocol" "0.12.0")
                (:version "llm-protocol-openai" "0.10.0")
                (:version "llm-protocol-anthropic" "0.8.0")
                (:version "http-protocol" "0.5.0")
-               (:version "http-backend-async" "0.5.2")
+               (:feature (:not :abcl) (:version "http-backend-async" "0.5.2"))
                (:version "event-protocol" "0.4.0")
-               (:version "event-backend-libuv" "0.2.9")
+               (:feature (:not :abcl) (:version "event-backend-libuv" "0.2.9"))
+               (:feature :abcl "http-backend-java")
+               (:feature :ecl "cffi")
                (:version "lisp-source-protocol" "0.2.11")
                (:version "cli-protocol" "0.3.0")
                (:version "cli-backend-clingon" "0.3.0")
                "alexandria"
                "bordeaux-threads"
-               "uiop")
+               "uiop"
+               "trivial-garbage")
   ;; spawned images load slynk with ASDF from where this image finds it:
   ;; an install root, never loaded here
   :properties (:cl-repo (:ci (:with ("slynk"))))
