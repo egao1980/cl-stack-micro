@@ -127,10 +127,15 @@ MODEL-CONFIG-ERROR."
                 :message "no model: set ANTHROPIC_API_KEY, or MICRO_BASE_URL and MICRO_MODEL")))))
 
 (defun call-with-http (thunk)
-  "Call THUNK with http-backend-async on a fresh libuv event loop bound.
-Warnings are muffled: the first call loads http2, whose redefinition and
-FTYPE warnings would land on the user's screen."
+  "Call THUNK with an HTTP backend bound: http-backend-async on a fresh libuv
+event loop, or on ABCL http-backend-java (java.net.http). Warnings are
+muffled: the first call loads http2, whose redefinition and FTYPE warnings
+would land on the user's screen."
   (handler-bind ((warning #'muffle-warning))
+    #+abcl
+    (let ((http-protocol:*http-backend* (http-backend-java:make-java-backend)))
+      (funcall thunk))
+    #-abcl
     (let* ((eb (event-backend-libuv:make-libuv-backend))
            (el (event-protocol:make-event-loop eb))
            (http-backend-async:*event-backend-maker* (lambda () eb)))

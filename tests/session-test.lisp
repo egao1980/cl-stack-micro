@@ -28,6 +28,12 @@
   "Texts of the turns of model call N (0-based)."
   (mapcar #'llm:turn-text (nth n (micro:scripted-model-calls model))))
 
+(deftest image-is-this-lisp
+  (with-test-session (s '())
+    (ok (has (micro:run-user-code s "(lisp-implementation-type)")
+             (format nil "=> ~s" (lisp-implementation-type)))
+        "the spawned image is the harness's own Lisp")))
+
 (deftest plain-turn
   (with-test-session (s '("(+ 1 2)") :model m)
     (ok (eq (micro:run-prompt s "add") :done))
@@ -100,7 +106,8 @@
       (micro:run-prompt s "go")
       (ok (not (has (get-output-stream-string seen) "NO-SUCH-FUNCTION-XYZ"))
           "not printed output")
-      (ok (has (string-upcase (last-output s)) "NO-SUCH-FUNCTION-XYZ") "the model sees it"))))
+      #+ecl (skip "ECL's COMPILE does not warn about an undefined function")
+      #-ecl (ok (has (string-upcase (last-output s)) "NO-SUCH-FUNCTION-XYZ") "the model sees it"))))
 
 (deftest unreadable-reply
   (with-test-session (s '("(defun broken (x) (+ x 1)"))
@@ -137,18 +144,25 @@
 (+ 5 5)")
 
 (deftest debugger-restart-frame
-  (with-test-session (s (list +batch-scene+
-                              "(defun parse-record (r) (if (eq r :bad) :fixed r))"
-                              "(restart-frame 1)"))
-    (micro:run-prompt s "load the batch")
-    (let ((outs (output-records s)))
-      (ok (has (first outs) "DEBUGGER 1  SIMPLE-ERROR: bad record :BAD"))
-      (ok (has (first outs) "restarts: 0 ABORT"))
-      (ok (has (first outs) "(LOAD-BATCH (1 :BAD 3))"))
-      (ok (has (first outs) "; 1 form after it not run"))
-      (ok (has (second outs) "debugger 1") "a redefinition leaves the level open")
-      (ok (has (third outs) "=> (1 :FIXED 3)")))
-    (ok (= 0 (micro:session-debug-depth s)))))
+  (cond ((member :ecl *features*)
+         (skip "ECL: Slynk's ECL backend has no restart-frame"))
+        ((member :abcl *features*)
+         (skip "ABCL: Slynk's ABCL backend has no restart-frame"))
+        ((and (member :ccl *features*) (search "ARM" (string-upcase (machine-type))))
+         (skip "CCL on ARM64: APPLY-IN-FRAME isn't implemented, so no restart-frame"))
+        (t
+         (with-test-session (s (list +batch-scene+
+                                     "(defun parse-record (r) (if (eq r :bad) :fixed r))"
+                                     "(restart-frame 1)"))
+           (micro:run-prompt s "load the batch")
+           (let ((outs (output-records s)))
+             (ok (has (first outs) "DEBUGGER 1  SIMPLE-ERROR: bad record :BAD"))
+             (ok (has (first outs) "restarts: 0 ABORT"))
+             (ok (has (first outs) "(LOAD-BATCH (1 :BAD 3))"))
+             (ok (has (first outs) "; 1 form after it not run"))
+             (ok (has (second outs) "debugger 1") "a redefinition leaves the level open")
+             (ok (has (third outs) "=> (1 :FIXED 3)")))
+           (ok (= 0 (micro:session-debug-depth s)))))))
 
 (deftest debugger-integer-restart
   (with-test-session (s (list "(restart-case (error \"boom\") (use-zero () :report \"Use 0\" 0))"
@@ -160,13 +174,28 @@
     (ok (= 0 (micro:session-debug-depth s)))))
 
 (deftest debugger-lookups
-  (with-test-session (s (list +batch-scene+ "(backtrace 0 3)" "(frame-locals 1)"
-                              "(eval-in-frame 1 \"(length records)\")" "0"))
-    (micro:run-prompt s "go")
-    (let ((outs (output-records s)))
-      (ok (has (second outs) "(LOAD-BATCH (1 :BAD 3))"))
-      (ok (has (third outs) "RECORDS = (1 :BAD 3)"))
-      (ok (has (fourth outs) "=> 3")))))
+  ;; ECL: Slynk's own debugger frames come first (5 of them; the block hides
+  ;; them, the indices stay), frames show no arguments, and EVAL-IN-FRAME on
+  ;; a bytecode frame dies with a segmentation violation in Slynk's ECL
+  ;; backend. ABCL: INVOKE-DEBUGGER, ERROR and MAPCAR frames come first, and
+  ;; Slynk's ABCL backend has no EVAL-IN-FRAME. Skipped there.
+  (let* ((frame #+ecl 6 #+abcl 4 #-(or ecl abcl) 1)
+         (replies (list +batch-scene+ "(backtrace 0 3)"
+                        (format nil "(frame-locals ~d)" frame)
+                        #-(or ecl abcl) "(eval-in-frame 1 \"(length records)\")"
+                        "0")))
+    (with-test-session (s replies)
+      (micro:run-prompt s "go")
+      (let ((outs (output-records s)))
+        (ok (has (first outs) (format nil "~d ~a" frame #+ecl "#<bytecompiled-function LOAD-BATCH"
+                                      #+abcl "(WORK::LOAD-BATCH (1 :BAD 3))"
+                                      #-(or ecl abcl) "(LOAD-BATCH (1 :BAD 3))"))
+            "the block shows the user's frames")
+        (ok (has (second outs) #+ecl "0 DEBUG-IN-EMACS" #+abcl "0 (INVOKE-DEBUGGER "
+                 #-(or ecl abcl) "(LOAD-BATCH (1 :BAD 3))"))
+        (ok (has (third outs) "RECORDS = (1 :BAD 3)"))
+        #+(or ecl abcl) (skip "eval-in-frame: crashes in Slynk's ECL backend, missing in its ABCL backend")
+        #-(or ecl abcl) (ok (has (fourth outs) "=> 3"))))))
 
 (deftest debugger-depth-cap
   (let ((micro:*max-debug-depth* 2))
@@ -206,7 +235,8 @@
 
 (deftest save-and-resume
   #+win32 (skip "saving is not supported on Windows yet")
-  #-win32
+  #-(or sbcl ccl) (skip "saving needs SBCL or CCL")
+  #+(and (or sbcl ccl) (not win32))
   (let ((dir (test-directory)))
     (micro:with-session (s :model (micro:make-scripted-model '("(defun keep-me () 42)"))
                            :directory dir :save-p t)
@@ -217,3 +247,12 @@
       (ok (has (micro:run-user-code s "(keep-me)") "=> 42") "--resume starts from it")
       (ok (member "go" (micro:image-history s) :key #'micro:record-value :test #'equal)
           "with the history"))))
+
+#-(or sbcl ccl)
+(deftest save-reports-and-goes-on
+  (let ((dir (test-directory)))
+    (micro:with-session (s :model (micro:make-scripted-model '("(defun keep-me () 42)"))
+                           :directory dir :save-p t)
+      (micro:run-prompt s "go")
+      (ok (not (probe-file (merge-pathnames "image.core" dir))) "no core")
+      (ok (has (micro:run-user-code s "(keep-me)") "=> 42") "the session goes on"))))

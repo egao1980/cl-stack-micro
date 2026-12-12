@@ -149,11 +149,13 @@
         (ok (not (search "check the month" (llm:llm-text-part-text (first parts)))))))))
 
 (deftest replay-from-env
+  #+abcl (skip "ABCL: the JVM cannot set environment variables")
+  #-abcl
   (flet ((with-env (v)
            (let ((old (uiop:getenv "MICRO_THINKING_REPLAY")))
              (unwind-protect
                   (progn (setf (uiop:getenv "MICRO_THINKING_REPLAY") v)
-                         (micro::replay-from-env))
+                    (micro::replay-from-env))
                (setf (uiop:getenv "MICRO_THINKING_REPLAY") (or old ""))))))
     (ok (eq :native (with-env "")))
     (ok (eq :native (with-env "on")))

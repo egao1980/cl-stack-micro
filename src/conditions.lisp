@@ -5,6 +5,14 @@
   (:report (lambda (c s) (write-string (micro-error-message c) s)))
   (:documentation "Root of cl-stack-micro errors."))
 
+(deftype interactive-interrupt ()
+  "The condition this Lisp signals for Ctrl-C (SIGINT) in the main thread.
+ABCL has none: the JVM exits on Ctrl-C."
+  #+sbcl 'sb-sys:interactive-interrupt
+  #+ccl 'ccl:interrupt-signal-condition
+  #+ecl 'ext:interactive-interrupt
+  #-(or sbcl ccl ecl) 'nil)
+
 (define-condition model-config-error (micro-error) ()
   (:documentation "No model is configured, or its settings are wrong."))
 

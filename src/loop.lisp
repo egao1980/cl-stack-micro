@@ -42,8 +42,7 @@ one whole, notes included, before it runs."
     `(let ((,s ,session))
        (setf (session-evaluating ,s) t)
        (unwind-protect
-            (handler-bind (#+sbcl
-                           (sb-sys:interactive-interrupt
+            (handler-bind ((interactive-interrupt
                              (lambda (c)
                                (ignore-errors (repl:repl-interrupt (session-connection ,s)))
                                (let ((r (find-restart 'continue c)))
@@ -241,7 +240,7 @@ reasoning in a user turn can get a Claude call refused."
       (show session :output shown)
       output)))
 
-(defvar *windows* (make-hash-table :test 'eq :weakness :key)
+(defvar *windows* (tg:make-weak-hash-table :test 'eq :weakness :key)
   "Model → context window (or :unknown), looked up once.")
 
 (defun model-window-cached (session)

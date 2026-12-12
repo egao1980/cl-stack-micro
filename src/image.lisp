@@ -291,9 +291,13 @@ good value plus ENTRIES goes back, with a note."
         (setf (session-last-thinking session) good)))))
 
 (defun image-heap (session)
-  "Dynamic space in use, in bytes, or NIL."
+  "Heap in use, in bytes, or NIL (ECL, unknown Lisps: the meter omits it)."
   (ignore-errors
-   (image-call session "(cl:or #+sbcl (sb-kernel:dynamic-usage) cl:nil)" :timeout 10)))
+    (image-call session "(cl:or #+sbcl (sb-kernel:dynamic-usage)
+       #+ccl (ccl::%usedbytes)
+       #+abcl (cl:let ((r (java:jstatic \"getRuntime\" \"java.lang.Runtime\")))
+                (cl:- (java:jcall \"totalMemory\" r) (java:jcall \"freeMemory\" r)))
+       cl:nil)" :timeout 10)))
 
 (defun image-history (session)
   "The history as the image holds it now (records), or :BAD."
