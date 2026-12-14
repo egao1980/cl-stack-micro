@@ -67,6 +67,30 @@
     (ok (search "; xref is not supported on" (micro::lookup-text conn :xref '(:calls "FOO"))))
     (ok (search "; xref type :WHO is not one of" (micro::lookup-text conn :xref '("WHO" "FOO"))))))
 
+(defclass gap-connection (repl-protocol:repl-connection) ()
+  (:documentation "A connection with fixed gaps and a look-up that fails in the image."))
+
+(defmethod repl-protocol:repl-capability-gaps ((c gap-connection))
+  '((:restart-frame . "this backend has no RESTART-FRAME")))
+
+(defmethod repl-protocol:repl-find-definitions ((c gap-connection) name &key package)
+  (declare (ignore name package))
+  (error 'repl-protocol:repl-remote-debugger-error :reason "The function FOO is undefined."))
+
+(deftest lookup-debugger-error
+  ;; repl-protocol 0.14.0 aborts the level a look-up opens and signals (cl-stack-micro#29)
+  (ok (equal (micro::lookup-text (make-instance 'gap-connection) :find-definitions '("FOO"))
+             "; find-definitions failed in the image: The function FOO is undefined.")))
+
+(deftest frame-op-gap-reason
+  ;; the refusal carries the gap's reason (cl-stack-micro#28)
+  (let ((conn (make-instance 'gap-connection)))
+    (ok (search "restart-frame is not supported in this image: this backend has no RESTART-FRAME."
+                (micro::frame-op-unsupported conn :restart-frame)))
+    (ok (search "return-from-frame is not supported in this image"
+                (micro::frame-op-unsupported conn :return-from-frame))
+        "no gap listed: still refused")))
+
 (deftest records-to-turns
   (let ((turns (micro:records-to-turns
                 "sys"

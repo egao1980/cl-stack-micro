@@ -143,30 +143,37 @@
 (load-batch '(1 :bad 3))
 (+ 5 5)")
 
+(defun frame-gap (session capability)
+  "The image's reason it lacks CAPABILITY (repl-capability-gaps), or NIL."
+  (cdr (assoc capability (repl-protocol:repl-capability-gaps (micro:session-connection session)))))
+
 (deftest debugger-restart-frame
-  #+(or ecl abcl ccl)
-  ;; Slynk can't restart or return from a frame here (cl-stack-micro#9):
-  ;; the harness says so and the level stays open.
-  (with-test-session (s (list +batch-scene+ "(restart-frame 1)" "(return-from-frame 1 \"nil\")" "0"))
-    (micro:run-prompt s "load the batch")
-    (let ((outs (output-records s)))
-      (ok (has (second outs) "restart-frame is not supported on"))
-      (ok (has (second outs) "debugger 1") "the level stays open")
-      (ok (has (third outs) "return-from-frame is not supported on")))
-    (ok (= 0 (micro:session-debug-depth s))))
-  #-(or ecl abcl ccl)
-  (with-test-session (s (list +batch-scene+
-                              "(defun parse-record (r) (if (eq r :bad) :fixed r))"
-                              "(restart-frame 1)"))
-    (micro:run-prompt s "load the batch")
-    (let ((outs (output-records s)))
-      (ok (has (first outs) "DEBUGGER 1  SIMPLE-ERROR: bad record :BAD"))
-      (ok (has (first outs) "restarts: 0 ABORT"))
-      (ok (has (first outs) "(LOAD-BATCH (1 :BAD 3))"))
-      (ok (has (first outs) "; 1 form after it not run"))
-      (ok (has (second outs) "debugger 1") "a redefinition leaves the level open")
-      (ok (has (third outs) "=> (1 :FIXED 3)")))
-    (ok (= 0 (micro:session-debug-depth s)))))
+  (let ((gaps (with-test-session (s '())
+                (cons (frame-gap s :restart-frame) (frame-gap s :return-from-frame)))))
+    (if (car gaps)
+        ;; Slynk can't restart or return from a frame here (cl-stack-micro#9):
+        ;; the harness gives the gap's reason and the level stays open.
+        (with-test-session (s (list +batch-scene+ "(restart-frame 1)" "(return-from-frame 1 \"nil\")" "0"))
+          (micro:run-prompt s "load the batch")
+          (let ((outs (output-records s)))
+            (ok (has (second outs) "restart-frame is not supported in this image: "))
+            (ok (has (second outs) (car gaps)) "the gap's reason")
+            (ok (has (second outs) "debugger 1") "the level stays open")
+            (ok (has (third outs) "return-from-frame is not supported in this image: "))
+            (ok (has (third outs) (cdr gaps))))
+          (ok (= 0 (micro:session-debug-depth s))))
+        (with-test-session (s (list +batch-scene+
+                                    "(defun parse-record (r) (if (eq r :bad) :fixed r))"
+                                    "(restart-frame 1)"))
+          (micro:run-prompt s "load the batch")
+          (let ((outs (output-records s)))
+            (ok (has (first outs) "DEBUGGER 1  SIMPLE-ERROR: bad record :BAD"))
+            (ok (has (first outs) "restarts: 0 ABORT"))
+            (ok (has (first outs) "(LOAD-BATCH (1 :BAD 3))"))
+            (ok (has (first outs) "; 1 form after it not run"))
+            (ok (has (second outs) "debugger 1") "a redefinition leaves the level open")
+            (ok (has (third outs) "=> (1 :FIXED 3)")))
+          (ok (= 0 (micro:session-debug-depth s)))))))
 
 (deftest debugger-integer-restart
   (with-test-session (s (list "(restart-case (error \"boom\") (use-zero () :report \"Use 0\" 0))"
@@ -320,13 +327,14 @@
     (ok (= 0 (micro:session-debug-depth s)))))
 
 (deftest eval-in-frame-resumes
-  #+(or ecl abcl) (skip "eval-in-frame runs a copy of the locals here (cl-stack-micro#9)")
-  #-(or ecl abcl)
-  (with-test-session (s (list +parse-scene+ "(eval-in-frame 0 \"(invoke-restart 'use-value 42)\")"))
-    (micro:run-prompt s "go")
-    (ok (has (second (output-records s)) "=> (42 :OK)")
-        "the resumed call's value comes back (cl-stack-micro#15)")
-    (ok (= 0 (micro:session-debug-depth s)))))
+  (let ((gap (with-test-session (s '()) (frame-gap s :eval-in-frame))))
+    (if gap
+        (skip (format nil "eval-in-frame runs a copy of the locals here: ~a" gap))
+        (with-test-session (s (list +parse-scene+ "(eval-in-frame 0 \"(invoke-restart 'use-value 42)\")"))
+          (micro:run-prompt s "go")
+          (ok (has (second (output-records s)) "=> (42 :OK)")
+              "the resumed call's value comes back (cl-stack-micro#15)")
+          (ok (= 0 (micro:session-debug-depth s)))))))
 
 (deftest debugger-lookups
   ;; ECL: Slynk's own debugger frames come first (5 of them; the block hides
