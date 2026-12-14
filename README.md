@@ -92,7 +92,7 @@ Three forms go to repl-protocol instead of the image, in or out of the debugger:
 - The answer goes to the model alone, as output after the form, cut to `*value-cap*`. Nothing reaches the user's screen.
 - Arguments are literals: a quoted symbol or a string, and a keyword for the xref type. Names are read in `WORK`; `'cl:mapcar` names another package. Any other shape (`(arglist #'f)`, `(arglist name)`) is ordinary code.
 - A function or macro of that name the model defines in `WORK` wins: then the form is ordinary code.
-- No answer is a `;` line: `; no function or macro named F`, `; no :calls entries for F`, `; xref type :WHO is not one of …`. A look-up the Lisp or backend cannot do answers `; xref is not supported on …`. One that fails inside the image (Slynk's `find-definitions` on ECL for a function with no source file) answers `; find-definitions failed in the image: …`, and the debugger level it opened there is aborted.
+- No answer is a `;` line: `; no function or macro named F`, `; no :calls entries for F`, `; xref type :WHO is not one of …`. A look-up the Lisp or backend cannot do answers `; xref is not supported on …`. One that fails inside the image (Slynk's `find-definitions` on ECL for a function with no source file) answers `; find-definitions failed in the image: …`: repl-protocol aborts the debugger level it opened there and signals `repl-remote-debugger-error`.
 - `describe`, `documentation`, `apropos` and `macroexpand` are Common Lisp functions and stay ordinary code.
 
 ## The user can type code too
@@ -127,7 +127,7 @@ The image is the harness's own Lisp.
 | ECL 26.5.5 | 2 skipped | same; `eval-in-frame` on copies of the locals | no |
 | ABCL 1.9.3 | 2 skipped | same; `eval-in-frame` on copies of the locals | no |
 
-Debugger gaps are Slynk's ([#9](https://github.com/egao1980/cl-stack-micro/issues/9)); a missing operation answers "not supported on …" and the debugger stays open. ECL shows no heap; ABCL talks HTTP through `java.net.http`, and Ctrl-C ends it. CCL binds the print variables afresh in every thread: each form starts with the bounded values, and a `setf` of one lasts for that form.
+Debugger gaps are Slynk's ([#9](https://github.com/egao1980/cl-stack-micro/issues/9)). The harness asks the image: repl-protocol's `repl-capability-p` and `repl-capability-gaps`. A missing operation answers `; restart-frame is not supported in this image: <reason>` with the gap's reason, and the debugger stays open; a missing `eval-in-frame` runs on copies of the locals. ECL shows no heap; ABCL talks HTTP through `java.net.http`, and Ctrl-C ends it. CCL binds the print variables afresh in every thread: each form starts with the bounded values, and a `setf` of one lasts for that form.
 
 ## Saving
 

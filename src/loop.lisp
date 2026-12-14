@@ -114,18 +114,13 @@ else in a new request thread."
        (repl:repl-eval conn (form-request text (session-last-value-cap session)) :package "WORK" :thread thread
                                                                                  :timeout (remaining deadline))))))
 
-(defparameter +frame-resume+ #+(or ecl abcl ccl) nil #-(or ecl abcl ccl) t
-  "Whether Slynk can restart or return from a frame on this Lisp: not on ECL,
-ABCL (no backend support) or CCL (%APPLY-IN-FRAME broken), cl-stack-micro#9.")
-
-(defparameter +eval-in-frame+ #+(or ecl abcl) :locals #-(or ecl abcl) :slynk
-  "How eval-in-frame runs: :SLYNK, Slynk's own; :LOCALS, a request in the
-debugger's thread with the frame's locals bound to their values. Slynk's ABCL
-backend has none, its ECL one crashes (cl-stack-micro#9).")
-
-(defun frame-op-unsupported (name)
-  (format nil "; ~(~a~) is not supported on ~a (Slynk, cl-stack-micro#9). The debugger level stays open: fix the cause, then invoke a restart, or abort and run the call again."
-          name (lisp-implementation-type)))
+(defun frame-op-unsupported (connection name)
+  "The answer to frame operation NAME (a capability keyword) that CONNECTION's
+image lacks: the reason from REPL-CAPABILITY-GAPS (Slynk's gaps,
+cl-stack-micro#9)."
+  (let ((reason (cdr (assoc name (repl:repl-capability-gaps connection)))))
+    (format nil "; ~(~a~) is not supported in this image: ~a. The debugger level stays open: fix the cause, then invoke a restart, or abort and run the call again."
+            name (or reason "its REPL backend refuses it"))))
 
 (defun locals-eval-text (frame text)
   "A form that evaluates the form in TEXT with FRAME's locals bound to their
@@ -177,6 +172,10 @@ WORK: one result per line, or a ; line."
                  (format nil "; xref type :~a is not one of ~{~s~^ ~}" type +xref-types+)
                  (entries (repl:repl-xref connection type target :package "WORK")
                           (format nil "; no ~(~s~) entries for ~a" type target))))))
+      (repl:repl-remote-debugger-error (e)
+        ;; the image's debugger was entered; repl-protocol aborted that level (#29)
+        (format nil "; ~(~a~) failed in the image: ~a" name
+                (shorten (princ-to-string (repl:repl-remote-error-reason e)) 300)))
       (repl:repl-not-supported ()
         (format nil "; ~(~a~) is not supported on ~a" name (lisp-implementation-type)))
       (repl:repl-remote-error (e) (format nil "; ~a" e)))))
@@ -385,35 +384,30 @@ alone) for look-ups, else what the resumed request gave."
                                                        (shorten (princ-to-string (repl:frame-local-value l)) 300))))
                          "; no locals"))))
           (:eval-in-frame
-           (if (eq +eval-in-frame+ :locals)
-               (eval-form-text session (locals-eval-text (first args) (second args)) deadline
-                               :thread (repl:debugger-state-thread (repl:repl-debugger-state conn)))
+           (if (repl:repl-capability-p conn :eval-in-frame)
                (let ((v (repl:repl-eval-in-frame conn (first args) (second args) :package "WORK")))
                  (typecase v
                    ;; code that resumed the thread: what the interrupted request returned
                    ((or repl:debugger-state repl:eval-result) (classify-result v))
-                   (t (values :text (format nil "=> ~a" (cap-text (princ-to-string v) (session-last-value-cap session)))))))))
+                   (t (values :text (format nil "=> ~a" (cap-text (princ-to-string v) (session-last-value-cap session)))))))
+               ;; the image's own lacks or breaks it (repl-capability-gaps): a request in
+               ;; the debugger's thread with the frame's locals bound
+               (eval-form-text session (locals-eval-text (first args) (second args)) deadline
+                               :thread (repl:debugger-state-thread (repl:repl-debugger-state conn)))))
           (:restart-frame
-           (if +frame-resume+
+           (if (repl:repl-capability-p conn :restart-frame)
                (with-timeout-interrupts ()
                  (classify-result (repl:repl-restart-frame conn (first args))))
-               (values :text (frame-op-unsupported name))))
+               (values :text (frame-op-unsupported conn name))))
           (:return-from-frame
-           (if +frame-resume+
+           (if (repl:repl-capability-p conn :return-from-frame)
                (with-timeout-interrupts ()
                  (classify-result (repl:repl-return-from-frame conn (first args) (second args))))
-               (values :text (frame-op-unsupported name))))
+               (values :text (frame-op-unsupported conn name))))
           ((:arglist :xref :find-definitions)
-           ;; a backend can fail inside the image and open a debugger level there
-           ;; (Slynk's ECL find-definitions); it is not the model's: abort it
-           (let* ((depth (session-debug-depth session))
-                  (text (lookup-text conn name args))
-                  (state (and (> (session-debug-depth session) depth) (repl:repl-debugger-state conn))))
-             (when state
-               (abort-debugger-levels session :to depth)
-               (setf text (format nil "; ~(~a~) failed in the image: ~a" name
-                                  (shorten (repl:debugger-state-condition state) 300))))
-             (values :lookup (cap-text text (session-last-value-cap session))))))
+           ;; a look-up that fails in the image's debugger comes back as a ; line, the
+           ;; level already aborted by repl-protocol (#29)
+           (values :lookup (cap-text (lookup-text conn name args) (session-last-value-cap session)))))
       (repl:repl-invalid-restart (e) (values :text (format nil "; ~a" e)))
       (repl:repl-not-in-debugger (e) (values :text (format nil "; ~a" e)))
       (repl:repl-remote-error (e) (values :text (format nil "; ~a" e))))))
