@@ -27,23 +27,16 @@
 
 ;;; The start module
 
-(defun val-type-text (type)
-  "A val-type as WAT: i32, f64, funcref, (ref func)."
-  (etypecase type
-    (stack-wasm:num-type (string-downcase (symbol-name (stack-wasm:num-type-kind type))))
-    (stack-wasm:ref-type
-     (let ((heap (string-downcase (princ-to-string (stack-wasm:ref-type-heap-type type)))))
-       (if (stack-wasm:ref-type-nullable type)
-           (format nil "~aref" heap)
-           (format nil "(ref ~a)" heap))))))
-
 (defun host-import-line (name function)
   "The start module's import line for host function FUNCTION named NAME."
   (let ((type (stack-wasm:host-function-type function)))
-    (format nil "  (import \"host\" ~s (func $~a~{ (param ~a)~}~@[ (result~{ ~a~})~]))"
-            name name
-            (mapcar (lambda (p) (val-type-text (cdr p))) (stack-wasm:func-type-params type))
-            (mapcar #'val-type-text (stack-wasm:func-type-results type)))))
+    (flet ((text (val-type)
+             ;; WRITE-WAT ends a type with a newline
+             (string-right-trim '(#\Newline) (stack-wasm:write-wat val-type))))
+      (format nil "  (import \"host\" ~s (func $~a~{ (param ~a)~}~@[ (result~{ ~a~})~]))"
+              name name
+              (mapcar (lambda (p) (text (cdr p))) (stack-wasm:func-type-params type))
+              (mapcar #'text (stack-wasm:func-type-results type))))))
 
 (defun wat-start-module (host-imports)
   "+WAT-START-MODULE+ with one import line per HOST-IMPORTS entry after the
@@ -227,9 +220,10 @@ history and thinking from session-state.lisp beside it."
               (session-last-thinking session) (getf state :thinking)))
       session)))
 
-(defmethod replay-session ((session wat-session) &key mode)
-  (declare (ignore mode))
-  (error 'replay-error :message "replaying a WAT session is not supported yet (cl-stack-micro#34)"))
+(defmethod definition-unit-p ((session wat-session) unit)
+  "Runs of module fields and (module ...) runs (README \"Log, save, replay\")."
+  (and (member (wat-run-kind unit) '(:field :module))
+       (null (wat-run-command unit))))
 
 (defmethod save-when-idle ((session wat-session))
   "Write session.wasm (repl-backend-wasm:save-session) and session-state.lisp

@@ -26,6 +26,8 @@ and the three state globals (README \"State lives in the session\").")
 
 The reply is cut at its top-level items, and consecutive items of one kind run together. Fields add or redefine: you get back => added func 12 $add or => redefined func 12 $add. Instructions run as one function body that takes no operands: you get back one => (i32.const 5) line per result. A (module ...) replaces the instance. A part the reader or the validator refuses is not run, and nothing after it runs.
 
+A value wasm can build again comes back as the WAT that builds it, such as => (struct.new $point (i32.const 1) (i32.const 2)). One it cannot build again (a cycle, a shared object, an exception, a host object) comes back as a ;; comment line: keep such a value in a global to use it again.
+
 Each value comes back cut to value_cap characters and printed output to output_cap; a reply runs at most timeout seconds. They are the exported mutable i32 globals $value_cap, $output_cap and $timeout: global.set them, and your next reply gets the new values.
 
 The session starts with these imports from \"micro\"; your own functions start at index 12:
