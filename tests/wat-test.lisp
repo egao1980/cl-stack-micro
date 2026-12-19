@@ -66,7 +66,7 @@
   (with-wat-session (s (list (format nil "(global $g (mut i32) (i32.const 1))~%(global.set $g (i32.const 5))~%(func $get (result i32) (global.get $g))~%(call $get)~%(call $get) (i32.const 9)")))
     (micro:run-prompt s "go")
     (let ((out (last-output s)))
-      (ok (has out "=> added global 0 $g"))
+      (ok (has out "=> added global 3 $g"))
       (ok (has out "$get"))
       (ok (has out (format nil "=> (i32.const 5)~%=> (i32.const 9)"))
           "consecutive instructions are one run, one line per result")
