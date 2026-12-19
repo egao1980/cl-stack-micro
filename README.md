@@ -2,7 +2,7 @@
 
 A micro agent harness where the model talks to a live Common Lisp image and nothing else.
 
-**Status: alpha, 0.8.0.** The loop, the debugger, the terminal front end and saving the image work and have tests. It runs on SBCL, CCL, ECL and ABCL ([Lisps](#lisps)). Claude does most of the typing here, I steer.
+**Status: alpha, 0.10.0.** The loop, the debugger, the terminal front end and saving the image work and have tests. [WAT mode](#wat-mode) runs the same loop on a live WebAssembly session. It runs on SBCL, CCL, ECL and ABCL ([Lisps](#lisps)). Claude does most of the typing here, I steer.
 
 I wanted to see how small a harness can get when the language already has a REPL, a debugger with restarts, and images you can save. Other small harnesses return an error as traceback text after the stack is gone. A Lisp image stops with the stack still live, so the model can fix the function and carry on from where it broke.
 
@@ -307,8 +307,9 @@ frames:   0 func 12 $avg, i32.div_s (body 2) 1 func 13 $repl:i32, call (body 2)
 ### Log, save, replay
 
 - The log is `session.wat` in the session directory (`micro:session-log-path`), format 1 with the header `;;;; cl-stack-micro session log, format 1, wat` and the same tags and marks as `session.lisp`.
-- `--save` in WAT mode says `; saving a WAT session is not supported yet` once and goes on: the `.wasm` save waits for [repl-backend-wasm#2](https://github.com/egao1980/repl-backend-wasm/issues/2).
-- `--replay` of a WAT session signals `replay-error`: not supported yet. Both: [#34](https://github.com/egao1980/cl-stack-micro/issues/34).
+- `--save` writes `session.wasm` after each turn that ends idle: the instance as a standard WebAssembly module (repl-backend-wasm's `save-session`: globals at their values, memory as data segments, `$names` and comments kept), loadable by other runtimes too. Beside it `session-state.lisp` keeps the system prompt, the history and the thinking. A value with no constant form (a non-null externref) is saved as `ref.null`, with a note; a failed save is a note.
+- `--wat --resume DIR` starts from `session.wasm` with the same imports and puts the system prompt, history and thinking back. No save there: `image-start-error`.
+- `--replay` of a WAT session signals `replay-error`: not supported yet ([#34](https://github.com/egao1980/cl-stack-micro/issues/34)).
 - `!` lines are WAT too.
 
 ### The starting prompt

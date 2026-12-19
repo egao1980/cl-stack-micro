@@ -269,9 +269,27 @@
       (ok (has (second outs) "=> (i32.const 1)"))
       (ok (has (third outs) "=> (i32.const 2)") "no globals: the last good values stay"))))
 
-(deftest wat-save-and-replay-not-yet
-  (with-wat-session (s (list "(i32.const 1)") :save-p t)
-    (ok (eq :done (micro:run-prompt s "go")) "--save goes on")
-    (ok (has (uiop:read-file-string (micro:session-log-path s))
-             "; saving a WAT session is not supported yet"))
-    (ok (signals (micro:replay-session s) 'micro:replay-error))))
+(deftest wat-save-and-resume
+  (let ((dir (test-directory))
+        (before nil))
+    (micro:with-session (s :model (micro:make-scripted-model
+                                   (list (format nil ";; a counter~%(global $n (mut i32) (i32.const 0))~%(global.set $n (i32.const 41))~%;; the next number~%(func $next (result i32)~%  (global.set $n (i32.add (global.get $n) (i32.const 1)))~%  (global.get $n))~%(data (i32.const 0) \"saved\")~%(call $system_write (i32.const 0) (i32.const 5))")))
+                           :directory dir :language :wat :save-p t)
+      (ok (eq :done (micro:run-prompt s "count")) "--save goes on")
+      (setf before (micro:image-history s))
+      (let ((wasm (merge-pathnames "session.wasm" dir)))
+        (ok (probe-file wasm) "session.wasm after the idle turn")
+        (ok (typep (stack-wasm:read-wasm wasm) 'stack-wasm:wasm-module) "a standard module"))
+      (ok (signals (micro:replay-session s) 'micro:replay-error) "replay: not yet"))
+    (testing "--resume starts from session.wasm"
+      (micro:with-session (s :model (micro:make-scripted-model '()) :directory dir :language :wat :resume t)
+        (ok (has (micro:run-user-code s "(call $next)") "=> (i32.const 42)") "the global kept its value")
+        (ok (has (micro:run-user-code s "(describe $next)") ";; the next number") "comments came back")
+        (ok (equal "saved" (micro:image-system s)) "the system prompt")
+        (let ((history (micro:image-history s)))
+          (ok (equal before (subseq history 0 (length before))) "the history"))))
+    (testing "no save in the directory"
+      (ok (signals (micro:with-session (s :model (micro:make-scripted-model '()) :directory (test-directory)
+                                          :language :wat :resume t)
+                     s)
+                   'micro:image-start-error)))))

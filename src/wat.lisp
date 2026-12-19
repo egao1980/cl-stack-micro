@@ -9,9 +9,7 @@
 
 (defclass wat-session (session)
   ((host-imports :initarg :host-imports :initform '() :reader session-host-imports
-                 :documentation "Alist (name . host-function) imported from module \"host\".")
-   (save-noted :initform nil :accessor session-save-noted
-               :documentation "True once the note that saving is not supported was given."))
+                 :documentation "Alist (name . host-function) imported from module \"host\"."))
   (:documentation "A session whose replies are WAT. The wasm side reaches the harness's
 *system* and *history* only through the micro host imports."))
 
@@ -175,39 +173,92 @@ the display cap, and into the capture the model's copy comes from."
 
 ;;; Start and state
 
-(defmethod start-image ((session wat-session))
+(defun spawn-wat-session (session module)
+  "Spawn SESSION's wasm session from MODULE (WAT text or a .wasm pathname) with
+the micro and host imports."
   (let ((connection
           (handler-case
               (repl:repl-spawn (repl-backend-wasm:make-wasm-backend
-                                :module (wat-start-module (session-host-imports session))
+                                :module module
                                 :imports (list (cons "micro" (micro-imports session))
                                                (cons "host" (session-host-imports session)))))
             (error (e)
               (error 'image-start-error :message "could not start the wasm session" :cause e)))))
     (setf (session-connection session) connection
           (repl:repl-event-listener connection) (lambda (kind data) (handle-event session kind data)))
-    (bt:with-lock-held ((session-lock session))
-      (setf (session-last-system session) (session-system-prompt session)
-            (session-last-history session) '()
-            (session-last-thinking session) '()
-            (session-last-timeout session) +default-timeout+
-            (session-last-value-cap session) +default-value-cap+
-            (session-last-output-cap session) +default-output-cap+))
-    session))
+    connection))
+
+(defmethod start-image ((session wat-session))
+  (spawn-wat-session session (wat-start-module (session-host-imports session)))
+  (bt:with-lock-held ((session-lock session))
+    (setf (session-last-system session) (session-system-prompt session)
+          (session-last-history session) '()
+          (session-last-thinking session) '()
+          (session-last-timeout session) +default-timeout+
+          (session-last-value-cap session) +default-value-cap+
+          (session-last-output-cap session) +default-output-cap+))
+  session)
+
+(defun wat-save-paths (session)
+  "-> (values wasm state): the saved instance and the harness state beside it."
+  (let ((dir (session-directory session)))
+    (values (merge-pathnames "session.wasm" dir)
+            (merge-pathnames "session-state.lisp" dir))))
 
 (defmethod resume-session ((session wat-session))
-  (error 'image-start-error :message "resuming a WAT session is not supported yet (cl-stack-micro#34)"))
+  "Start from session.wasm in SESSION's directory, with the system prompt,
+history and thinking from session-state.lisp beside it."
+  (multiple-value-bind (wasm state-path) (wat-save-paths session)
+    (unless (and (probe-file wasm) (probe-file state-path))
+      (error 'image-start-error
+             :message (format nil "no saved WAT session in ~a"
+                              (uiop:native-namestring (session-directory session)))))
+    (let ((state (with-open-file (in state-path :external-format :utf-8)
+                   (with-standard-io-syntax
+                       (let ((*read-eval* nil)
+                             (*package* (find-package "KEYWORD")))
+                         (read in))))))
+      (spawn-wat-session session wasm)
+      (bt:with-lock-held ((session-lock session))
+        (setf (session-last-system session) (getf state :system)
+              (session-last-history session)
+              (loop for (name value) in (getf state :history)
+                    collect (make-record (kind-from-name name) value))
+              (session-last-thinking session) (getf state :thinking)))
+      session)))
 
 (defmethod replay-session ((session wat-session) &key mode)
   (declare (ignore mode))
   (error 'replay-error :message "replaying a WAT session is not supported yet (cl-stack-micro#34)"))
 
 (defmethod save-when-idle ((session wat-session))
-  (unless (session-save-noted session)
-    (setf (session-save-noted session) t)
-    (let ((line "; saving a WAT session is not supported yet"))
-      (log-comment session line)
-      (show session :note line))))
+  "Write session.wasm (repl-backend-wasm:save-session) and session-state.lisp
+(system prompt, history, thinking). A value with no constant form is saved as
+ref.null, with a note; a failed save is a note, not an error."
+  (multiple-value-bind (wasm state-path) (wat-save-paths session)
+    (flet ((say (line)
+             (log-comment session line)
+             (show session :note line)))
+      (handler-case
+          (handler-bind ((stack-wasm:wasm-snapshot-value-error
+                           (lambda (c)
+                             (say (format nil "; save: ~a, saved as ref.null" c))
+                             (stack-wasm:use-null c))))
+            (repl-backend-wasm:save-session (session-connection session) wasm)
+            (let ((state (bt:with-lock-held ((session-lock session))
+                           (list :format 1
+                                 :system (session-last-system session)
+                                 :history (loop for r in (session-last-history session)
+                                                collect (list (symbol-name (record-kind r)) (record-value r)))
+                                 :thinking (session-last-thinking session)))))
+              (with-open-file (out state-path :direction :output :if-exists :supersede
+                                              :if-does-not-exist :create :external-format :utf-8)
+                (with-standard-io-syntax
+                    (let ((*package* (find-package "KEYWORD")))
+                      (prin1 state out)
+                      (terpri out))))))
+        ((or stack-wasm:wasm-error repl:repl-error file-error) (e)
+          (say (format nil "; save failed: ~a" e)))))))
 
 (defun wat-global (session instance name good)
   "The value of INSTANCE's exported global NAME when it is a positive integer.

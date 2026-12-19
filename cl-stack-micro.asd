@@ -5,7 +5,7 @@
   :license "MIT"
   :depends-on ((:version "repl-protocol" "0.14.0")
                (:version "repl-backend-slynk" "0.3.1")
-               (:version "repl-backend-wasm" "0.1.0")
+               (:version "repl-backend-wasm" "0.2.0")
                (:version "wasm-protocol" "0.7.0")
                (:version "encoding-protocol" "0.16.0")
                (:version "process-protocol" "0.5.1")
