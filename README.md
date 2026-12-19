@@ -2,7 +2,7 @@
 
 A micro agent harness where the model talks to a live Common Lisp image and nothing else.
 
-**Status: alpha, 0.10.0.** The loop, the debugger, the terminal front end and saving the image work and have tests. [WAT mode](#wat-mode) runs the same loop on a live WebAssembly session. It runs on SBCL, CCL, ECL and ABCL ([Lisps](#lisps)). Claude does most of the typing here, I steer.
+**Status: alpha, 0.11.0.** The loop, the debugger, the terminal front end and saving the image work and have tests. [WAT mode](#wat-mode) runs the same loop on a live WebAssembly session. It runs on SBCL, CCL, ECL and ABCL ([Lisps](#lisps)). Claude does most of the typing here, I steer.
 
 I wanted to see how small a harness can get when the language already has a REPL, a debugger with restarts, and images you can save. Other small harnesses return an error as traceback text after the stack is gone. A Lisp image stops with the stack still live, so the model can fix the function and carry on from where it broke.
 
