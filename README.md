@@ -309,12 +309,16 @@ frames:   0 func 12 $avg, i32.div_s (body 2) 1 func 13 $repl:i32, call (body 2)
 - The log is `session.wat` in the session directory (`micro:session-log-path`), format 1 with the header `;;;; cl-stack-micro session log, format 1, wat` and the same tags and marks as `session.lisp`.
 - `--save` writes `session.wasm` after each turn that ends idle: the instance as a standard WebAssembly module (repl-backend-wasm's `save-session`: globals at their values, memory as data segments, `$names` and comments kept), loadable by other runtimes too. Beside it `session-state.lisp` keeps the system prompt, the history and the thinking. A value with no constant form (a non-null externref) is saved as `ref.null`, with a note; a failed save is a note.
 - `--wat --resume DIR` starts from `session.wasm` with the same imports and puts the system prompt, history and thinking back. No save there: `image-start-error`.
-- `--replay` of a WAT session signals `replay-error`: not supported yet ([#34](https://github.com/egao1980/cl-stack-micro/issues/34)).
+- `--wat --replay DIR [--definitions]` rebuilds the session from `session.wat` ([#34](https://github.com/egao1980/cl-stack-micro/issues/34)): a fresh start module with the session's `:host-imports`, then the logged code records, as [Replay](#replay) does in Lisp mode. The same rules hold: the model and the input hook are not called, printed output is dropped, the history is rebuilt in its order (a replay of a session that left it alone gives an `equal` history), `read_line` gets the recorded answers and then -1, one `;;@note` goes to the log, and the same plist comes back.
+  - A code record runs as the session ran it: cut into runs and commands as in [The loop](#the-loop-1). `:forms` counts the runs and commands evaluated, `:skipped` those not evaluated. A refused run skips the rest of its record, as it did.
+  - `:full`: a record tagged `:debugger N` is a debugger reply (a restart number, a frame operation, a fix); it runs when the replay is in the debugger and is skipped when not. A `:restart-value t` record goes to the restart that waits for it. Look-ups run and their answers are dropped. A record that leaves another debugger level than the log signals `replay-divergence` and aborts the levels above, inside restart `stop-replay`, as in Lisp mode.
+  - `:definitions`: only runs of module fields and `(module …)` runs; instruction runs, debugger replies and look-ups are skipped, and a level a run opens is aborted at once. Later definitions win.
+  - A missing `session.wat` signals `replay-error`.
 - `!` lines are WAT too.
 
 ### The starting prompt
 
-`micro:+wat-system-prompt+` teaches the input rules above: what a reply is, what comes back, the imports and the memory convention, the debugger, the look-ups, and to make the session its own (define functions for what it does twice, note each one in the system prompt with `system_write`).
+`micro:+wat-system-prompt+` teaches the input rules above: what a reply is, what comes back (a value wasm can build again as the WAT that builds it, such as `(struct.new $point (i32.const 1) (i32.const 2))`; one it cannot, such as a cycle, a shared object, an exception or a host object, as a `;;` comment, so keep such a value in a global), the imports and the memory convention, the debugger, the look-ups, and to make the session its own (define functions for what it does twice, note each one in the system prompt with `system_write`).
 
 ## Running it
 
