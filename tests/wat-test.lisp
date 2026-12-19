@@ -280,7 +280,7 @@
       (let ((wasm (merge-pathnames "session.wasm" dir)))
         (ok (probe-file wasm) "session.wasm after the idle turn")
         (ok (typep (stack-wasm:read-wasm wasm) 'stack-wasm:wasm-module) "a standard module"))
-      (ok (signals (micro:replay-session s) 'micro:replay-error) "replay: not yet"))
+      (ok (probe-file (micro:session-log-path s)) "session.wat, which --replay reads (#34: tests/wat-replay-test.lisp)"))
     (testing "--resume starts from session.wasm"
       (micro:with-session (s :model (micro:make-scripted-model '()) :directory dir :language :wat :resume t)
         (ok (has (micro:run-user-code s "(call $next)") "=> (i32.const 42)") "the global kept its value")

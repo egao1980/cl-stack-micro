@@ -4,37 +4,13 @@ test-system: cl-stack-micro/tests
 brief: README.md
 ---
 
-# cl-stack-micro#33: WAT mode
+# cl-stack-micro#34: WAT mode, replay a session.wat log
 
-Implement the README section "WAT mode" (the brief, locked): `make-session`
-/ `with-session` key `:language` (`:lisp` default, `:wat`; anything else
-signals `micro-error` from `make-session`) and `:host-imports`;
-`micro:session-language`; `micro:+wat-start-module+` (the start module text,
-exactly as in the README) and `micro:+wat-system-prompt+`; the loop on a
-repl-backend-wasm session (reply split with `wasm-protocol:split-wat-input`
-into runs, one `repl-eval` per run); the `micro` host imports over the
-exported memory; `timeout` / `value_cap` / `output_cap` globals; the debugger
-in WAT (restart by number, `[value]` restarts answered with WAT instructions,
-frame operations, timeout as interrupt); look-ups `describe`, `documentation`,
-`arglist`, `apropos`; the `session.wat` log; `--save` note; `replay-error` for
-a WAT replay; CLI option `--wat`. Symbols are already exported in
-src/package.lisp; the dependencies are in the .asd.
+Implement the README (the brief, locked) section "WAT mode" > "Log, save, replay": `--wat --replay DIR [--definitions]` and `micro:replay-session` on a WAT session rebuild it from `session.wat` with the rules of the Lisp-mode [Replay](README "Replay") section, applied to WAT runs and commands. The contract tests are `tests/wat-replay-test.lisp`; every other test file stays green.
 
-Locked constraints:
-- repl-protocol, repl-backend-wasm and wasm-protocol through their exports
-  only (`pkg::` on another system is forbidden, tests included). What they
-  lack: say so in notes.md; do not work around it with internals.
-- Lisp mode does not change: every existing test stays green, and its
-  system prompt, log format and outputs stay as they are.
-- *system* and *history* of a WAT session live in the harness session
-  object; the wasm session reaches them only through the host imports.
-- Host functions write printed text to the harness the way Slynk output
-  arrives (live to the output hook, captured for the model, display cap).
-- Output text for the model reuses the Lisp mode pieces (value-lines,
-  cap-middle, debugger-block, meter-line, notes); the meter has no heap part.
-- No new third-party dependencies. Rules and conditions: `micro-error`
-  family, no bare `error` strings.
-- Prefer generic functions or a session subclass for the per-language parts
-  over `(if (eq language :wat) …)` scattered through loop.lisp.
-
-Tests: tests/wat-test.lisp (sealed). Existing tests stay green.
+- Reuse the Lisp replay (`src/replay.lisp`): reading the log, history rebuilding, debugger replies, restart values, divergence, `stop-replay`, the note and the plist. Share it through the per-language generics the session already has (`reply-units`, `unit-command`, `eval-unit`, ...); do not copy it into `src/wat.lisp`. Lisp-mode replay behaviour does not change.
+- `:definitions` in WAT: runs of module fields and `(module ...)` runs only.
+- `+wat-system-prompt+`: say what values come back as (README "The starting prompt": a value wasm can build again as the WAT that builds it, e.g. `(struct.new $point (i32.const 1) (i32.const 2))`; one it cannot as a `;;` comment line, keep it in a global). The tests look for `(struct.new` and `as a ;; comment`.
+- `src/wat.lisp` `val-type-text` is a private type printer: use `stack-wasm:write-wat` of the type (wasm-protocol 0.16.0, wasm-protocol#29) and drop it.
+- `.asd`: version 0.11.0; `repl-backend-wasm` 0.3.0, `wasm-protocol` 0.16.0. README: the WAT-mode status lines stay true.
+- Public interface only: no `pkg::internal` of other systems, no `find-symbol`. Lisp files are edited only with the lisp-mcp tools (`mcp__lisp-code__edit`), never Edit/Write/sed. Explore and test in one lisp-image session named after this run (pass `connection` on every lisp-image call; the server is shared), disconnect it when done. One Lisp process at a time.

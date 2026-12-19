@@ -52,9 +52,10 @@ in the plist; the replay only looks up the keys it knows."
                           lines))
                 lines))))
 
-(defun read-session-log (path)
-  "→ the LOG-ENTRYs of the log at PATH, in order. A missing log, or one
-without the format 1 header, signals REPLAY-ERROR."
+(defun read-session-log (path &optional (header +log-header+))
+  "The LOG-ENTRYs of the log at PATH, in order. HEADER is the session's
+LOG-HEADER: its first line must open the file. A missing log, or one without
+that header, signals REPLAY-ERROR."
   (unless (probe-file path)
     (error 'replay-error :message (format nil "no session log at ~a" (uiop:native-namestring path))))
   (let ((lines (uiop:read-file-lines path :external-format :utf-8))
@@ -62,7 +63,7 @@ without the format 1 header, signals REPLAY-ERROR."
         (kind nil)
         (marks '())
         (body '()))
-    (unless (equal (first lines) (first +log-header+))
+    (unless (equal (first lines) (first header))
       (error 'replay-error :message (format nil "~a is not a format 1 session log"
                                             (uiop:native-namestring path))))
     (flet ((flush ()
@@ -97,6 +98,11 @@ without the format 1 header, signals REPLAY-ERROR."
                  :test #'string=)
          t)))
 
+(defgeneric definition-unit-p (session unit)
+  (:documentation "True when :DEFINITIONS replays UNIT, one of SESSION's REPLY-UNITS.")
+  (:method ((session session) unit)
+    (definition-form-p unit)))
+
 (defun debugger-mark (marks)
   "The :DEBUGGER level in MARKS when it is a positive integer, else NIL."
   (let ((n (getf marks :debugger)))
@@ -119,7 +125,8 @@ level of the first output entry (none: 0)."
 
 (defgeneric replay-session (session &key mode)
   (:documentation "Rebuild SESSION's image from the log in its directory (README \"After a
-crash\"). A WAT session signals REPLAY-ERROR: not supported yet."))
+crash\", WAT mode \"Log, save, replay\"). Returns the plist (:mode :records
+:forms :skipped :aborted :divergences)."))
 
 (defmethod replay-session ((session session) &key (mode :full))
   "Rebuild SESSION's image from the log in its directory (README \"After a
@@ -132,7 +139,7 @@ the levels above the logged one are aborted. Writes one ;;@note to the log.
 → plist (:mode :records :forms :skipped :aborted :divergences)."
   (unless (member mode '(:full :definitions))
     (error 'replay-error :message (format nil "unknown replay mode ~s" mode)))
-  (let* ((entries (read-session-log (session-log-path session)))
+  (let* ((entries (read-session-log (session-log-path session) (log-header session)))
          (records (count :code entries :key #'log-entry-kind))
          (timeout (nth-value 2 (read-state session)))
          (forms 0) (skipped 0) (aborted 0) (divergences 0)
@@ -144,17 +151,21 @@ the levels above the logged one are aborted. Writes one ;;@note to the log.
              (run-forms (list deadline)
                ;; EVAL-REPLY's per-form rule, without notes, display or caps
                (loop for (form . rest) on list
-                     do (if (and (eq mode :definitions) (not (definition-form-p form)))
+                     do (if (and (eq mode :definitions) (not (definition-unit-p session form)))
                             (incf skipped)
                             (multiple-value-bind (kind data)
                                 (progn
                                   (start-capture session)
-                                  (multiple-value-bind (name args) (form-command session form list)
+                                  (multiple-value-bind (name args) (unit-command session form list)
                                     (if name
                                         (debugger-command-result session name args deadline)
-                                        (eval-form-text session (form-text form) deadline))))
+                                        (eval-unit session form deadline))))
                               (take-capture session) ; printed output is dropped
                               (incf forms)
+                              (when (and (eq kind :aborted) (abort-stops-reply-p session))
+                                ;; a refused run (WAT): nothing after it ran live either
+                                (incf skipped (length rest))
+                                (return))
                               (when (eq kind :read)
                                 ;; a restart reads: the next logged record answers it
                                 (incf skipped (length rest))
@@ -168,7 +179,7 @@ the levels above the logged one are aborted. Writes one ;;@note to the log.
                                       (return))))))))
              (replay-code (entry more)
                (multiple-value-bind (answers logged) (record-context more)
-                 (multiple-value-bind (list problems) (split-forms (log-entry-text entry))
+                 (multiple-value-bind (list problems) (reply-units session (log-entry-text entry))
                    (let* ((marks (log-entry-marks entry))
                           ;; a reply that gives a waiting restart its value or answers
                           ;; its own prompt (0.6.0): it goes to that restart, never to
