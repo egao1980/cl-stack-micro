@@ -3,17 +3,33 @@
 ;;; Sessions and the front end: an interactive terminal, or -p for one
 ;;; headless prompt.
 
-(defun make-session (&key model directory (cwd (uiop:getcwd)) command
-                       (system-prompt +system-prompt+) save-p
+(defgeneric language-session (language &key host-imports)
+  (:documentation "Returns (values class system-prompt initargs) for a session in
+LANGUAGE. An unknown language signals MICRO-ERROR.")
+  (:method ((language (eql :lisp)) &key host-imports)
+    (when host-imports
+      (error 'micro-error :message "host imports need a WAT session (:language :wat)"))
+    (values 'session +system-prompt+ '()))
+  (:method (language &key host-imports)
+    (declare (ignore host-imports))
+    (error 'micro-error :message (format nil "unknown language ~s: :lisp or :wat" language))))
+
+(defun make-session (&key model directory (cwd (uiop:getcwd)) command (language :lisp) host-imports
+                       system-prompt save-p
                        output-hook display-hook input-hook (display-cap *display-cap*))
-  "A session that has not started its image yet (START-SESSION). DISPLAY-CAP:
+  "A session that has not started its image yet (START-SESSION). LANGUAGE:
+:LISP (the default) or :WAT, anything else signals MICRO-ERROR. HOST-IMPORTS
+(WAT mode): an alist (name . host-function) imported from module \"host\".
+SYSTEM-PROMPT defaults to the language's starting prompt. DISPLAY-CAP:
 characters of one form's printed output the output hook gets (NIL: all)."
-  (let ((dir (uiop:ensure-directory-pathname (or directory (new-session-directory)))))
-    (ensure-directories-exist dir)
-    (make-instance 'session :directory dir :cwd cwd :command command
-                            :model model :system-prompt system-prompt :save-p save-p
-                            :output-hook output-hook :display-hook display-hook
-                            :input-hook input-hook :display-cap display-cap)))
+  (multiple-value-bind (class prompt initargs) (language-session language :host-imports host-imports)
+    (let ((dir (uiop:ensure-directory-pathname (or directory (new-session-directory)))))
+      (ensure-directories-exist dir)
+      (apply #'make-instance class :directory dir :cwd cwd :command command
+                                   :model model :system-prompt (or system-prompt prompt) :save-p save-p
+                                   :output-hook output-hook :display-hook display-hook
+                                   :input-hook input-hook :display-cap display-cap
+             initargs))))
 
 (defun start-session (session &key resume replay)
   "Start SESSION's image: a fresh one, or with RESUME the core saved in the
@@ -70,12 +86,13 @@ OUT, printed output with the │ gutter. Headless: printed output plain on OUT
 
 ;;; Runs
 
-(defun run-headless (prompt &key model directory resume replay save-p)
+(defun run-headless (prompt &key model directory resume replay save-p (language :lisp))
   "Run PROMPT to the empty reply. Printed output goes to standard output;
 code, values and meters to standard error. → :DONE, :DEBUGGER or :MAX-STEPS."
   (multiple-value-bind (output display input)
       (terminal-hooks *standard-output* *error-output* :headless t)
     (with-session (s :model (or model (model-from-env)) :directory directory :resume resume :replay replay
+                     :language language
                      :save-p save-p :output-hook output :display-hook display :input-hook input
                      ;; stdout is the result: printed output goes there whole
                      :display-cap nil)
@@ -83,13 +100,14 @@ code, values and meters to standard error. → :DONE, :DEBUGGER or :MAX-STEPS."
       (funcall display :input prompt)
       (run-prompt s prompt))))
 
-(defun run-interactive (&key model directory resume replay save-p)
+(defun run-interactive (&key model directory resume replay save-p (language :lisp))
   "The terminal session: a line is a prompt, !code goes to the image, end of
 input quits. Each line gets a rule (── turn n ── or ── you, code ──) and is
 shown again under it; on a terminal the typed line is replaced."
   (multiple-value-bind (output display input colour)
       (terminal-hooks *standard-output* *error-output*)
     (with-session (s :model (or model (model-from-env)) :directory directory :resume resume :replay replay
+                     :language language
                      :save-p save-p :output-hook output :display-hook display :input-hook input)
       (format t "~&cl-stack-micro ~a · ~a · session ~a~%~a~%"
               (asdf:component-version (asdf:find-system "cl-stack-micro"))
@@ -139,7 +157,8 @@ shown again under it; on a terminal the typed line is replaced."
                     (opt "session-dir" "Directory for the session log (and core)")
                     (opt "save" "Save the image after each turn that ends idle" :kind :flag)
                     (opt "replay" "Rebuild the session in this directory from its log, then go on")
-                    (opt "definitions" "With --replay: replay only the definitions" :kind :flag)))))
+                    (opt "definitions" "With --replay: replay only the definitions" :kind :flag)
+                    (opt "wat" "WAT mode: replies are WebAssembly text, run in a live wasm session" :kind :flag)))))
 
 (defun parse-cli (argv)
   "→ plist (:print :cwd :resume :replay :definitions :session-dir :save :help :usage)."
@@ -151,6 +170,7 @@ shown again under it; on a terminal the typed line is replaced."
         (list :print (get-opt :print) :cwd (get-opt :cwd) :resume (get-opt :resume)
               :replay (get-opt :replay) :definitions (get-opt :definitions)
               :session-dir (get-opt :session-dir) :save (get-opt :save)
+              :wat (get-opt :wat)
               :help (get-opt :help)
               :usage (with-output-to-string (s)
                        (stack-cli:format-usage command :stream s :backend backend)))))))
@@ -180,12 +200,14 @@ shown again under it; on a terminal the typed line is replaced."
                                                          :directory dir
                                                          :resume (and (getf args :resume) t)
                                                          :replay replay
-                                                         :save-p (getf args :save)))
+                                                         :save-p (getf args :save)
+                                                         :language (if (getf args :wat) :wat :lisp)))
                            (setf code 2))
                          (run-interactive :directory dir
                                           :resume (and (getf args :resume) t)
                                           :replay replay
-                                          :save-p (getf args :save)))))))
+                                          :save-p (getf args :save)
+                                          :language (if (getf args :wat) :wat :lisp)))))))
       (stack-cli:cli-error (e) (format *error-output* "~&micro: ~a~%" e) (setf code 64))
       (micro-error (e) (format *error-output* "~&micro: ~a~%" e) (setf code 1))
       (llm:llm-error (e) (format *error-output* "~&micro: model error: ~a~%" e) (setf code 1)))

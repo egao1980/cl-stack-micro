@@ -80,21 +80,24 @@ the process to exit."
       (resume-session session)
       core)))
 
-(defun save-when-idle (session)
-  "Save after a turn that ended idle. A failed save is a note, not an error."
-  (when (zerop (session-debug-depth session))
-    (handler-case (save-session session)
-      (micro-error (e)
-        (log-comment session (format nil "; save failed: ~a" e))
-        (show session :note (format nil "; save failed: ~a" e))
-        (unless (session-connection session)
-          (start-image session))))))
+(defgeneric save-when-idle (session)
+  (:documentation "Save after a turn that ended idle. A failed save is a note, not an error.")
+  (:method ((session session))
+    (when (zerop (session-debug-depth session))
+      (handler-case (save-session session)
+        (micro-error (e)
+          (log-comment session (format nil "; save failed: ~a" e))
+          (show session :note (format nil "; save failed: ~a" e))
+          (unless (session-connection session)
+            (start-image session)))))))
 
-(defun resume-session (session)
-  "Start the core saved in SESSION's directory and reconnect. The core keeps
+(defgeneric resume-session (session)
+  (:documentation "Start the core saved in SESSION's directory and reconnect. The core keeps
 WORK, *history*, *system*, *thinking* and every definition, so there is no
 bootstrap. The runtime file holds the runtime and its core option (--core
-when it has one line: SBCL)."
+when it has one line: SBCL)."))
+
+(defmethod resume-session ((session session))
   (let* ((dir (session-directory session))
          (core (merge-pathnames "image.core" dir))
          (runtime-file (merge-pathnames "runtime" dir)))

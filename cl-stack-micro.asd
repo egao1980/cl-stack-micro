@@ -1,5 +1,5 @@
 (defsystem "cl-stack-micro"
-  :version "0.9.1"
+  :version "0.10.0"
   :description "Micro agent harness on a live Lisp image: the model's whole reply is Lisp, evaluated over Slynk, with the debugger, history and system prompt as plain image state"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -7,6 +7,7 @@
                (:version "repl-backend-slynk" "0.3.1")
                (:version "repl-backend-wasm" "0.1.0")
                (:version "wasm-protocol" "0.7.0")
+               (:version "encoding-protocol" "0.16.0")
                (:version "process-protocol" "0.5.1")
                (:version "process-backend-uiop" "0.3.8")
                (:version "llm-protocol" "0.12.0")
@@ -49,7 +50,9 @@
                (:file "loop")
                (:file "replay")
                (:file "prompt")
-               (:file "cli"))
+               (:file "cli")
+               (:file "wat-prompt")
+               (:file "wat"))
   :in-order-to ((test-op (test-op "cl-stack-micro/tests"))))
 
 ;;; In-process engines. MICRO_BACKEND loads one of these at run time; a
