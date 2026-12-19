@@ -218,6 +218,103 @@ From Lisp: `(micro:with-session (s :model m :directory dir :replay :full) ...)`,
 
 `replay-session` returns a plist: `:mode`, `:records` (code records in the log), `:forms` (forms evaluated), `:skipped` (forms not evaluated), `:aborted` (debugger levels the replay aborted), `:divergences`. A missing log, or one without the format 1 header, signals `micro:replay-error` (a `micro:micro-error`).
 
+## WAT mode
+
+The same harness with a different language: the model's whole reply is annotated WebAssembly text, run in a live wasm session through [repl-backend-wasm](https://github.com/egao1980/repl-backend-wasm) (repl-protocol only). The instance lives in the harness's own Lisp ([wasm-backend-lisp](https://github.com/egao1980/wasm-backend-lisp), no second process); a trap stops with the wasm stack live, as a Lisp error does in Lisp mode.
+
+```
+bin/micro --wat                     # interactive
+bin/micro --wat -p "your prompt"    # headless
+```
+
+From Lisp: `(micro:make-session :language :wat …)`, or `:language :wat` in `with-session`. `micro:session-language` gives `:lisp` (the default) or `:wat`; any other value signals `micro-error`. `:host-imports` adds host functions the model can call (below).
+
+### The loop
+
+As in [The loop](#the-loop), with these differences:
+
+- The reply is WAT: module fields, `(module …)`, instructions, `;;` and `(; ;)` comments. No prose, no Markdown; one wrapping fence (```` ```wat ````) is stripped.
+- The provider's thinking goes above the code as `;;@think n` blocks, exactly as in [Thinking](#thinking).
+- The reply is cut at its top-level items (`wasm-protocol:split-wat-input`). Consecutive items of one kind make one run: fields, instructions, or one `(module …)`. Each run is one `repl-eval`, in order. A comment goes with the item after it.
+- A reply with nothing but comments (or nothing) ends the turn.
+- A reply the lexer refuses (unbalanced parens, an open string) is not run: `; reader error at line L, column C: …` and `; the reply was not run`.
+- A run that repl-backend-wasm refuses (read or validation error, an import on a live instance, a type change, instructions that need operands) is `; aborted: <reason>`. The runs after it are not run: `; N forms after it not run`.
+
+What the model gets back, per run:
+
+| Run | Output |
+|-----|--------|
+| Fields | `=> added func 12 $add`, `=> redefined func 12 $add`, one line per field |
+| `(module …)` | `=> added …` per field |
+| Instructions | `=> (i32.const 5)`, one line per result; nothing for no results |
+
+Values are cut to `value_cap` characters, printed output to `output_cap`, as in Lisp mode. The meter line follows every turn; it has no heap part.
+
+### State lives in the session
+
+The session starts with this module (`micro:+wat-start-module+`). Function indices of the model's own functions start after the imports.
+
+```wat
+(module
+  (import "micro" "print" (func $print (param $ptr i32) (param $len i32)))
+  (import "micro" "print_i32" (func $print_i32 (param i32)))
+  (import "micro" "print_i64" (func $print_i64 (param i64)))
+  (import "micro" "print_f64" (func $print_f64 (param f64)))
+  (import "micro" "read_line" (func $read_line (param $ptr i32) (param $cap i32) (result i32)))
+  (import "micro" "system_length" (func $system_length (result i32)))
+  (import "micro" "system_read" (func $system_read (param $ptr i32) (param $cap i32) (result i32)))
+  (import "micro" "system_write" (func $system_write (param $ptr i32) (param $len i32)))
+  (import "micro" "history_length" (func $history_length (result i32)))
+  (import "micro" "history_kind" (func $history_kind (param $i i32) (result i32)))
+  (import "micro" "history_read" (func $history_read (param $i i32) (param $ptr i32) (param $cap i32) (result i32)))
+  (import "micro" "history_delete" (func $history_delete (param $i i32)))
+  (memory $memory (export "memory") 1)
+  (global $timeout (export "timeout") (mut i32) (i32.const 60))
+  (global $value_cap (export "value_cap") (mut i32) (i32.const 2000))
+  (global $output_cap (export "output_cap") (mut i32) (i32.const 6000)))
+```
+
+- Strings are UTF-8 bytes in the exported memory `"memory"`, passed as `(ptr, len)`. A function that hands text back takes a buffer `(ptr, cap)`, writes at most `cap` bytes and returns the text's full length in bytes, so a longer text can be read again with a bigger buffer. The harness never allocates in wasm memory.
+- `print` writes text to the user, as `format t` does in Lisp mode: live on the user's screen, and a copy, cut to `output_cap`, to the model. `print_i32`, `print_i64` and `print_f64` print a number (signed decimal; a float as Lisp prints a double) and no newline.
+- `read_line` asks the user (the input hook) and writes the answer, no newline, into the buffer; it returns the length, or -1 at end of file. The answer is an `input` record, as for `(read-line)`.
+- `*system*` and `*history*` are kept by the harness; the session reaches them through the imports. `system_length` / `system_read` / `system_write` read and replace the system prompt; the next model call sends the new one. `history_length` counts the records, `history_kind i` is 0 input, 1 code, 2 output, `history_read i …` copies record i's text, `history_delete i` removes record i (oldest is 0). An index out of range is a host error: the debugger opens.
+- `timeout` (seconds), `value_cap` and `output_cap` are read from the exported globals at the start of each reply. A missing export or a value under 1 gives the last good value; a bad value is put back, with a note `; timeout had a bad shape: put back 60`.
+- `(module …)` replaces the instance. It gets the same imports when it asks for them; without an exported `"memory"` the string imports are host errors, and without the globals the last good values stay.
+- `:host-imports` of `make-session`: an alist `(name . host-function)` (`wasm-protocol:make-host-function`). Each is imported in the start module from module `"host"` as `$name`, with the host function's type, after the `micro` imports.
+
+The meter has no heap. `micro:image-history` and `micro:image-system` give the harness's values.
+
+### The debugger
+
+A trap, a host error, a timeout or `;;@step` opens the debugger. The model sees the same block as in Lisp mode, the frames from `repl-backtrace` when the stop carries none:
+
+```
+DEBUGGER 1  WASM-INTEGER-DIVIDE-BY-ZERO: integer divide by zero: func 12 $avg, i32.div_s (body 2)
+restarts: 0 RETRY-INSTRUCTION (Run the instruction again.) 1 USE-VALUE (Skip the instruction, VALUES its results.) [value] 2 RESTART-FRAME (Run a frame again from its entry.) 3 RETURN-FROM-FRAME (Return values from a frame.) [value] 4 ABORT (Leave this request.)
+frames:   0 func 12 $avg, i32.div_s (body 2) 1 func 13 $repl:i32, call (body 2)
+```
+
+- Any WAT runs as usual, so a fix is a redefinition of the function: `=> redefined func 12 $avg`, then `(restart-frame 0)`.
+- A reply that is one integer picks that restart. One marked `[value]` is not invoked yet: the output says `; restart 1 USE-VALUE takes a value: reply with WAT instructions`, and the model's next reply, as text, is the restart's argument: instructions run in frame 0, their values the restart's values. The log marks that reply `:restart-value t`. An empty reply leaves the restart; the level stays.
+- Frame operations by name, as in Lisp mode, with WAT strings: `(backtrace 0 20)`, `(frame-locals 0)` (`$sum = (i32.const 10)`, one per line), `(eval-in-frame 0 "(local.get $n)")` (`=> (i32.const 0)`), `(restart-frame 0)`, `(return-from-frame 0 "(i32.const 0)")`.
+- A timeout interrupts the call: `WASM-INTERRUPTED`, restarts `CONTINUE` and the steps.
+- More than `*max-debug-depth*` levels are aborted, as in Lisp mode.
+
+### Look-ups
+
+`(describe $f)`, `(documentation $f)`, `(arglist $f)` and `(apropos "text")` go to repl-protocol (`repl-describe`, `repl-documentation`, `repl-arglist`, `repl-apropos`), in or out of the debugger. Names keep their case and their `$`. The answer goes to the model alone, cut to `value_cap`: the field's WAT with its comments, its comment text, its type as `(param …) (result …)`, the matching `func $f` lines. No answer is a `;` line: `; no field named $f`.
+
+### Log, save, replay
+
+- The log is `session.wat` in the session directory (`micro:session-log-path`), format 1 with the header `;;;; cl-stack-micro session log, format 1, wat` and the same tags and marks as `session.lisp`.
+- `--save` in WAT mode says `; saving a WAT session is not supported yet` once and goes on: the `.wasm` save waits for [repl-backend-wasm#2](https://github.com/egao1980/repl-backend-wasm/issues/2).
+- `--replay` of a WAT session signals `replay-error`: not supported yet. Both: [#34](https://github.com/egao1980/cl-stack-micro/issues/34).
+- `!` lines are WAT too.
+
+### The starting prompt
+
+`micro:+wat-system-prompt+` teaches the input rules above: what a reply is, what comes back, the imports and the memory convention, the debugger, the look-ups, and to make the session its own (define functions for what it does twice, note each one in the system prompt with `system_write`).
+
 ## Running it
 
 You need Roswell and [cl-repo](https://github.com/egao1980/cl-repository). From a checkout:

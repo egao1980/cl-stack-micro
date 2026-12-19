@@ -5,6 +5,8 @@
   :license "MIT"
   :depends-on ((:version "repl-protocol" "0.14.0")
                (:version "repl-backend-slynk" "0.3.1")
+               (:version "repl-backend-wasm" "0.1.0")
+               (:version "wasm-protocol" "0.7.0")
                (:version "process-protocol" "0.5.1")
                (:version "process-backend-uiop" "0.3.8")
                (:version "llm-protocol" "0.12.0")
@@ -70,7 +72,8 @@
                (:file "session-test")
                (:file "replay-test")
                (:file "thinking-test")
-               (:file "native-test"))
+               (:file "native-test")
+               (:file "wat-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))
