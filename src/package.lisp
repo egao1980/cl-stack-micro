@@ -70,4 +70,7 @@
    #:run-interactive
    #:model-reply-error
    #:model-reply-error-finish
-   #:*display-cap*))
+   #:*display-cap*
+   #:session-language
+   #:+wat-system-prompt+
+   #:+wat-start-module+))

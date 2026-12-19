@@ -79,9 +79,10 @@ and has no :INTERACTIVE reader of its own to ask for it (cl-stack-micro#25)."
   (and (restart-wants-value-p r)
        (not (eq (repl:restart-info-interactive-p r) t))))
 
-(defun debugger-block (state depth)
-  "The block the model sees for STATE at DEPTH pending levels."
-  (let* ((frames (member-if-not #'debugger-frame-p (repl:debugger-state-frames state)))
+(defun debugger-block (state depth &key (frames (repl:debugger-state-frames state)))
+  "The block the model sees for STATE at DEPTH pending levels. FRAMES default
+to the ones STATE carries."
+  (let* ((frames (member-if-not #'debugger-frame-p frames))
          (user (or (loop for f in frames until (harness-frame-p f) collect f)
                    (subseq frames 0 (min 2 (length frames))))))
     (with-output-to-string (s)

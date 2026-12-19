@@ -117,7 +117,11 @@ level of the first output entry (none: 0)."
                           (setf logged (or (debugger-mark (log-entry-marks e)) 0))))))
     (values (nreverse answers) (or logged 0))))
 
-(defun replay-session (session &key (mode :full))
+(defgeneric replay-session (session &key mode)
+  (:documentation "Rebuild SESSION's image from the log in its directory (README \"After a
+crash\"). A WAT session signals REPLAY-ERROR: not supported yet."))
+
+(defmethod replay-session ((session session) &key (mode :full))
   "Rebuild SESSION's image from the log in its directory (README \"After a
 crash\"). MODE :FULL evaluates every code record; :DEFINITIONS only the
 definition forms. *HISTORY* gets the logged records in their order, each code

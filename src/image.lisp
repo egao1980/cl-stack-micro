@@ -202,21 +202,23 @@ file, when they run out)."
       (repl:repl-connection-error (e)
         (error 'image-start-error :message "could not start the image" :cause e)))))
 
-(defun start-image (session)
-  "Spawn a fresh image for SESSION and bootstrap it."
-  (connect-image session (spawn-image session))
-  (let ((r (repl:repl-eval (session-connection session)
-                           (bootstrap-form (session-system-prompt session))
-                           :package "COMMON-LISP-USER")))
-    (unless (and (typep r 'repl:eval-result) (not (repl:eval-result-aborted-p r)))
-      (error 'image-start-error :message "the image refused the bootstrap forms")))
-  (setf (session-last-system session) (session-system-prompt session)
-        (session-last-history session) '()
-        (session-last-thinking session) '()
-        (session-last-timeout session) +default-timeout+
-        (session-last-value-cap session) +default-value-cap+
-        (session-last-output-cap session) +default-output-cap+)
-  session)
+(defgeneric start-image (session)
+  (:documentation "Start a fresh image (a wasm session in WAT mode) for SESSION and make it
+ready.")
+  (:method ((session session))
+    (connect-image session (spawn-image session))
+    (let ((r (repl:repl-eval (session-connection session)
+                             (bootstrap-form (session-system-prompt session))
+                             :package "COMMON-LISP-USER")))
+      (unless (and (typep r 'repl:eval-result) (not (repl:eval-result-aborted-p r)))
+        (error 'image-start-error :message "the image refused the bootstrap forms")))
+    (setf (session-last-system session) (session-system-prompt session)
+          (session-last-history session) '()
+          (session-last-thinking session) '()
+          (session-last-timeout session) +default-timeout+
+          (session-last-value-cap session) +default-value-cap+
+          (session-last-output-cap session) +default-output-cap+)
+    session))
 
 (defun stop-image (session)
   (let ((conn (session-connection session)))
@@ -300,10 +302,12 @@ before the caps existed has no such variable."
   (image-call session (format nil "(cl:defparameter work::~a ~d)" name good))
   (note session "; ~(~a~) had a bad shape: put back ~d" name good))
 
-(defun read-state (session)
-  "→ (values system records timeout-seconds thinking) from the image; the
-caps go to the session. A bad shape gives the last good value, which is put
-back in the image, with a note."
+(defgeneric read-state (session)
+  (:documentation "Returns (values system records timeout-seconds thinking): the session
+state at the start of a reply; the caps go to the session. A bad shape gives
+the last good value, which is put back, with a note."))
+
+(defmethod read-state ((session session))
   (destructuring-bind (system history timeout thinking value-cap output-cap)
       (image-call session +state-form+)
     (if (stringp system)
@@ -345,14 +349,16 @@ back in the image, with a note."
             (session-last-timeout session)
             (session-last-thinking session))))
 
+(defgeneric store-records (session records)
+  (:documentation "Append RECORDS (non-empty) to the session's *history*."))
+
 (defun append-records (session records &key (log t) answers restart)
-  "Append RECORDS to the image's *history* (and, when LOG, the log). When
-*history* has a bad shape, the last good value plus RECORDS goes back, with a
-note. Log marks: a code record gets :DEBUGGER n for the level it is evaluated
-at, an output record for the level the evaluation left; with ANSWERS true the
-input records are (read-line) answers (:ANSWER T). RESTART, the kind of a
-pending restart value (:ARGUMENTS or :READ) the code record answers, marks it
-:RESTART-VALUE T or :RESTART-ANSWER T."
+  "Append RECORDS to the session's *history* (STORE-RECORDS) and, when LOG,
+the log. Log marks: a code record gets :DEBUGGER n for the level it is
+evaluated at, an output record for the level the evaluation left; with
+ANSWERS true the input records are (read-line) answers (:ANSWER T). RESTART,
+the kind of a pending restart value (:ARGUMENTS or :READ) the code record
+answers, marks it :RESTART-VALUE T or :RESTART-ANSWER T."
   (when records
     (when log
       (let ((depth (session-debug-depth session)))
@@ -365,26 +371,34 @@ pending restart value (:ARGUMENTS or :READ) the code record answers, marks it
                                          (:read (list :restart-answer t)))))
                         (:output (and (plusp depth) (list :debugger depth)))
                         (:input (and answers (list :answer t))))))))
-    (let ((ok (image-call session
-                          (format nil "(cl:let ((h work::*history*) (new ~a))
+    (store-records session records)))
+
+(defmethod store-records ((session session) records)
+  "The image's *history*. When it has a bad shape, the last good value plus
+RECORDS goes back, with a note."
+  (let ((ok (image-call session
+                        (format nil "(cl:let ((h work::*history*) (new ~a))
   (cl:handler-case
       (cl:if (cl:and (cl:listp h) (cl:list-length h))
              (cl:progn (cl:setf work::*history* (cl:append h new)) :ok)
              :bad)
     (cl:error () :bad)))"
-                                  (records-form records)))))
-      (if (eq ok :ok)
-          (setf (session-last-history session)
-                (append (session-last-history session) records))
-          (let ((good (append (session-last-history session) records)))
-            (image-call session (format nil "(cl:setf work::*history* ~a)" (records-form good)))
-            (setf (session-last-history session) good)
-            (note session "; *history* had a bad shape: put back the last good value (~d records)"
-                  (length good)))))))
+                                (records-form records)))))
+    (if (eq ok :ok)
+        (setf (session-last-history session)
+              (append (session-last-history session) records))
+        (let ((good (append (session-last-history session) records)))
+          (image-call session (format nil "(cl:setf work::*history* ~a)" (records-form good)))
+          (setf (session-last-history session) good)
+          (note session "; *history* had a bad shape: put back the last good value (~d records)"
+                (length good))))))
 
-(defun append-thinking (session entries)
-  "Append ENTRIES to the image's *thinking*. When it has a bad shape, the last
-good value plus ENTRIES goes back, with a note."
+(defgeneric append-thinking (session entries)
+  (:documentation "Append ENTRIES to the session's *thinking*."))
+
+(defmethod append-thinking ((session session) entries)
+  "The image's *thinking*. When it has a bad shape, the last good value plus
+ENTRIES goes back, with a note."
   (when entries
     (let ((ok (image-call session
                           (format nil "(cl:progn
@@ -403,24 +417,29 @@ good value plus ENTRIES goes back, with a note."
                 (length good)))
         (setf (session-last-thinking session) good)))))
 
-(defun image-heap (session)
-  "Heap in use, in bytes, or NIL (ECL, unknown Lisps: the meter omits it)."
-  (ignore-errors
-    (image-call session "(cl:or #+sbcl (sb-kernel:dynamic-usage)
+(defgeneric image-heap (session)
+  (:documentation "Heap in use, in bytes, or NIL (ECL, unknown Lisps, WAT mode: the meter
+omits it).")
+  (:method ((session session))
+    (ignore-errors
+      (image-call session "(cl:or #+sbcl (sb-kernel:dynamic-usage)
        #+ccl (ccl::%usedbytes)
        #+abcl (cl:let ((r (java:jstatic \"getRuntime\" \"java.lang.Runtime\")))
                 (cl:- (java:jcall \"totalMemory\" r) (java:jcall \"freeMemory\" r)))
-       cl:nil)" :timeout 10)))
+       cl:nil)" :timeout 10))))
 
-(defun image-history (session)
-  "The history as the image holds it now (records), or :BAD."
-  (let ((h (second (image-call session +state-form+))))
-    (if (listp h)
-        (loop for (name value) in h collect (make-record (kind-from-name name) value))
-        h)))
+(defgeneric image-history (session)
+  (:documentation "The history as the session holds it now (records), or :BAD.")
+  (:method ((session session))
+    (let ((h (second (image-call session +state-form+))))
+      (if (listp h)
+          (loop for (name value) in h collect (make-record (kind-from-name name) value))
+          h))))
 
-(defun image-system (session)
-  (first (image-call session +state-form+)))
+(defgeneric image-system (session)
+  (:documentation "The system prompt as the session holds it now.")
+  (:method ((session session))
+    (first (image-call session +state-form+))))
 
 ;;; Debugger levels
 

@@ -41,6 +41,11 @@ empty reply."))
 (define-condition replay-error (micro-error) ()
   (:documentation "The session log cannot be replayed: it is missing, or has no format 1 header."))
 
+(define-condition wat-host-error (micro-error) ()
+  (:documentation "A micro host import of a WAT session refused its arguments: a history
+index out of range, no exported memory. Signalled in the wasm call, it stops
+there as the engine's WASM-HOST-ERROR: the debugger opens."))
+
 (define-condition replay-divergence (warning)
   ((code :initarg :code :reader replay-divergence-code
          :documentation "The code record's text.")

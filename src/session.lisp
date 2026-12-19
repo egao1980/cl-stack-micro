@@ -95,8 +95,15 @@ KIND is :INPUT, :CODE, :OUTPUT or :NOTE.")
    (save-p :initarg :save-p :initform nil :accessor session-save-p
            :documentation "Save the image after each turn that ends idle.")))
 
-(defun session-log-path (session)
-  (merge-pathnames "session.lisp" (session-directory session)))
+(defgeneric session-language (session)
+  (:documentation "The language of SESSION's replies: :LISP or :WAT.")
+  (:method ((session session)) :lisp))
+
+(defgeneric session-log-path (session)
+  (:documentation "The session log: session.lisp (Lisp mode) or session.wat in the session
+directory.")
+  (:method ((session session))
+    (merge-pathnames "session.lisp" (session-directory session))))
 
 (defun default-sessions-root ()
   (let ((home (uiop:getenv "MICRO_HOME")))
@@ -137,6 +144,10 @@ KIND is :INPUT, :CODE, :OUTPUT or :NOTE.")
     "(cl:in-package \"WORK\")")
   "First lines of a format 1 log, written with the first record.")
 
+(defgeneric log-header (session)
+  (:documentation "First lines of SESSION's log, written with the first record.")
+  (:method ((session session)) +log-header+))
+
 (defparameter +log-kinds+
   '((:input ";; > ") (:code nil) (:output ";; ") (:note ";; "))
   "Tag kind → prefix of its body lines (NIL: written as is). Shared by the
@@ -152,7 +163,7 @@ is new or empty. TEXT is kept as it is: n newlines give n+1 body lines."
     (with-open-file (out path :direction :output :if-exists :append
                               :if-does-not-exist :create :external-format :utf-8)
       (when (zerop (file-length out))
-        (format out "~{~a~%~}~%" +log-header+))
+        (format out "~{~a~%~}~%" (log-header session)))
       (with-standard-io-syntax
           ;; marks are keywords, integers and T. ABCL prints :|DEBUGGER| and
           ;; COMMON-LISP::|T| when *PRINT-READABLY* is on, and ignores *PRINT-CASE*.

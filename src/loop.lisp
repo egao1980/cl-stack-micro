@@ -200,6 +200,50 @@ model has not defined in WORK. Else NIL."
           (when (and name (not (work-function-p session name)))
             (values name args))))))
 
+;;; The per-language steps of a reply (README "WAT mode"): methods on SESSION
+;;; are Lisp mode, on WAT-SESSION (src/wat.lisp) WAT mode.
+
+(defgeneric reply-units (session code)
+  (:documentation "Returns (values units problems): what CODE runs as, in order, each
+with a FORM-TEXT; PROBLEMS are strings, and a reply with problems is not run.")
+  (:method ((session session) code)
+    (split-forms code)))
+
+(defgeneric unit-command (session unit units)
+  (:documentation "Returns (values name args) when the harness runs UNIT (of UNITS, the
+reply) itself: a debugger operation or a look-up. Else NIL.")
+  (:method ((session session) unit units)
+    (form-command session unit units)))
+
+(defgeneric eval-unit (session unit deadline)
+  (:documentation "Run UNIT in the session. Returns (values kind data errors), as
+CLASSIFY-RESULT does.")
+  (:method ((session session) unit deadline)
+    (eval-form-text session (form-text unit) deadline)))
+
+(defgeneric value-text (session values)
+  (:documentation "The => lines the model gets for VALUES, printed strings.")
+  (:method ((session session) values)
+    (value-lines values (session-last-value-cap session))))
+
+(defgeneric abort-stops-reply-p (session)
+  (:documentation "True when an aborted unit stops the rest of the reply.")
+  (:method ((session session)) nil))
+
+(defgeneric restart-value-hint (session)
+  (:documentation "What the model replies with when a restart takes a value.")
+  (:method ((session session)) "one Lisp form"))
+
+(defgeneric debugger-text (session state depth)
+  (:documentation "The debugger block for STATE at DEPTH pending levels.")
+  (:method ((session session) state depth)
+    (debugger-block state depth)))
+
+(defgeneric lookup-answer (session name args)
+  (:documentation "The answer to look-up NAME with ARGS: one result per line, or a ; line.")
+  (:method ((session session) name args)
+    (lookup-text (session-connection session) name args)))
+
 ;;; Restart values (cl-stack-micro#15, #25). A restart with required
 ;;; arguments and no :INTERACTIVE reader (HARNESS-ASKS-VALUE-P) is not invoked
 ;;; at once: the harness asks the model for the value, and the forms of its
@@ -320,7 +364,8 @@ the model. → like DEBUGGER-COMMAND-RESULT."
            (classify-result (repl:repl-invoke-restart conn index)))
           ((harness-asks-value-p r)
            (setf (session-pending-value session) (list :arguments (restart-label r) index))
-           (values :text (format nil "; restart ~a takes a value: reply with one Lisp form" (restart-label r))))
+           (values :text (format nil "; restart ~a takes a value: reply with ~a" (restart-label r)
+                                 (restart-value-hint session))))
           (t (await-restart-call session (start-restart-call session index (restart-label r) deadline))))))
 
 (defun supply-restart-value (session pending forms text deadline)
@@ -404,10 +449,10 @@ alone) for look-ups, else what the resumed request gave."
                (with-timeout-interrupts ()
                  (classify-result (repl:repl-return-from-frame conn (first args) (second args))))
                (values :text (frame-op-unsupported conn name))))
-          ((:arglist :xref :find-definitions)
+          ((:arglist :xref :find-definitions :describe :documentation :apropos)
            ;; a look-up that fails in the image's debugger comes back as a ; line, the
            ;; level already aborted by repl-protocol (#29)
-           (values :lookup (cap-text (lookup-text conn name args) (session-last-value-cap session)))))
+           (values :lookup (cap-text (lookup-answer session name args) (session-last-value-cap session)))))
       (repl:repl-invalid-restart (e) (values :text (format nil "; ~a" e)))
       (repl:repl-not-in-debugger (e) (values :text (format nil "; ~a" e)))
       (repl:repl-remote-error (e) (values :text (format nil "; ~a" e))))))
@@ -425,7 +470,7 @@ given to the restart instead of evaluated at top level."
                (push text model)
                (unless printed (push text display)))))
       (dolist (n (take-notes session)) (emit n))
-      (multiple-value-bind (forms problems) (split-forms code)
+      (multiple-value-bind (forms problems) (reply-units session code)
         (when problems
           (dolist (p problems) (emit (format nil "; ~a" p)))
           (emit "; the reply was not run")
@@ -443,10 +488,15 @@ given to the restart instead of evaluated at top level."
                      (when (stringp errors)
                        (emit (cap-middle (string-right-trim '(#\Newline #\Space) errors) (session-last-output-cap session))))
                      (ecase kind
-                       (:values (emit (value-lines data (session-last-value-cap session))) nil)
+                       (:values (emit (value-text session data)) nil)
                        (:text (emit data) nil)
                        (:lookup (emit data :printed t) nil)
-                       (:aborted (emit (format nil "; aborted~@[: ~a~]" data)) nil)
+                       (:aborted
+                        (emit (format nil "; aborted~@[: ~a~]" data))
+                        (when (abort-stops-reply-p session)
+                          (when rest
+                            (emit (format nil "; ~d form~:p after it not run" (length rest))))
+                          t))
                        (:read
                         (emit data)
                         (emit "; your next reply is the answer")
@@ -457,7 +507,7 @@ given to the restart instead of evaluated at top level."
                         (let ((depth (session-debug-depth session)))
                           (progn
                             (setf (session-last-debugger session) data)
-                            (emit (debugger-block data depth)))
+                            (emit (debugger-text session data depth)))
                           (when rest
                             (emit (format nil "; ~d form~:p after it not run" (length rest))))
                           (when (> depth *max-debug-depth*)
@@ -474,10 +524,10 @@ given to the restart instead of evaluated at top level."
                   (loop for (form . rest) on forms
                         do (start-capture session)
                            (multiple-value-bind (kind data errors)
-                               (multiple-value-bind (name args) (form-command session form forms)
+                               (multiple-value-bind (name args) (unit-command session form forms)
                                  (if name
                                      (debugger-command-result session name args deadline)
-                                     (eval-form-text session (form-text form) deadline)))
+                                     (eval-unit session form deadline)))
                              (when (report kind data errors rest)
                                (return))))))))))
     (values (format nil "~{~a~^~%~}" (reverse model))
@@ -551,7 +601,7 @@ summary as assistant text (that got the next call refused)."
                           (reply-code text (thinking-text thinking)))))
           (when (and thinking (null blocks))
             (log-comment session (thinking-text thinking)))
-          (multiple-value-bind (forms problems) (split-forms body)
+          (multiple-value-bind (forms problems) (reply-units session body)
             (cond
               ((and (null forms) (null problems))
                ;; an empty reply leaves a restart that waits for a value
