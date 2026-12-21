@@ -188,19 +188,12 @@ file, when they run out)."
 (defun spawn-image (session &key command)
   (unless process-protocol:*process-backend*
     (process-backend-uiop:use-uiop-process-backend))
-  (let* ((cwd (session-cwd session))
-         ;; :directory only when it differs: a child chdir fails at random
-         ;; with EFAULT on macOS (process-backend-uiop#22)
-         (directory (and cwd
-                         (not (equal (uiop:native-namestring (uiop:ensure-directory-pathname cwd))
-                                     (uiop:native-namestring (uiop:getcwd))))
-                         cwd)))
-    (handler-case
-        (repl:repl-spawn (repl-backend-slynk:make-slynk-backend)
-                         :command (or command (image-command session))
-                         :directory directory)
-      (repl:repl-connection-error (e)
-        (error 'image-start-error :message "could not start the image" :cause e)))))
+  (handler-case
+      (repl:repl-spawn (repl-backend-slynk:make-slynk-backend)
+                       :command (or command (image-command session))
+                       :directory (session-cwd session))
+    (repl:repl-connection-error (e)
+      (error 'image-start-error :message "could not start the image" :cause e))))
 
 (defgeneric start-image (session)
   (:documentation "Start a fresh image (a wasm session in WAT mode) for SESSION and make it
