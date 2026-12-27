@@ -134,7 +134,8 @@ Debugger gaps are Slynk's ([#9](https://github.com/egao1980/cl-stack-micro/issue
 The session is the image, so a saved core is the whole session: history, prompt, definitions.
 
 - `--save` writes `image.core` to the session directory after each turn that ends idle (never in the debugger).
-- SBCL saves only with one thread: the image's main thread stops Slynk and the other threads, then calls `save-lisp-and-die`. CCL's `save-application` does this itself. The harness starts the new core and reconnects. A save is a full core, about 45 MB.
+- The save is repl-protocol's `repl-save-image` (0.12.0): the image ends Slynk and its other threads, writes the core and exits. The harness starts the new core and reconnects. A save is a full core, about 45 MB.
+- The file `runtime` beside it has the command that starts the core, an argument a line. Cores saved before 0.12.0 do not resume.
 - `--resume DIR` starts from the core in DIR.
 - SBCL and CCL only, not on Windows yet ([#5](https://github.com/egao1980/cl-stack-micro/issues/5)). Elsewhere `--save` says so and goes on.
 - Either way every record goes to `session.lisp` there: input and output as comments, code as code, thinking as `;;@think` blocks.
