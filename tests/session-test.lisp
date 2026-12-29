@@ -338,24 +338,35 @@
           (ok (= 0 (micro:session-debug-depth s)))))))
 
 (deftest debugger-lookups
-  ;; ECL: Slynk's own debugger frames come first (5 of them; the block hides
-  ;; them, the indices stay) and frames show no arguments. ABCL:
-  ;; INVOKE-DEBUGGER, ERROR and MAPCAR frames come first. On both,
-  ;; eval-in-frame runs on the frame's locals (cl-stack-micro#9).
-  (let* ((frame #+ecl 6 #+abcl 4 #-(or ecl abcl) 1)
-         (replies (list +batch-scene+ "(backtrace 0 3)"
-                        (format nil "(frame-locals ~d)" frame)
-                        (format nil "(eval-in-frame ~d \"(length records)\")" frame)
-                        "0")))
+  ;; ABCL can include the debugger hook's own frames before INVOKE-DEBUGGER.
+  ;; Ask for the frame number in this stop, as a model would.
+  (let* ((session nil)
+         (frame nil)
+         (target #+ecl "#<bytecompiled-function LOAD-BATCH"
+                 #+abcl "(WORK::LOAD-BATCH (1 :BAD 3))"
+                 #-(or ecl abcl) "(LOAD-BATCH (1 :BAD 3))")
+         (replies
+           (list +batch-scene+ "(backtrace 0 12)"
+                 (lambda (turns)
+                   (declare (ignore turns))
+                   (let ((trace (second (output-records session))))
+                     (setf frame (loop for i downfrom 11 to 0
+                                       when (has trace (format nil "~d ~a" i target))
+                                         return i)))
+                   (format nil "(frame-locals ~d)" (or frame 0)))
+                 (lambda (turns)
+                   (declare (ignore turns))
+                   (format nil "(eval-in-frame ~d \"(length records)\")" (or frame 0)))
+                 "0")))
     (with-test-session (s replies)
+      (setf session s)
       (micro:run-prompt s "go")
       (let ((outs (output-records s)))
-        (ok (has (first outs) (format nil "~d ~a" frame #+ecl "#<bytecompiled-function LOAD-BATCH"
-                                      #+abcl "(WORK::LOAD-BATCH (1 :BAD 3))"
-                                      #-(or ecl abcl) "(LOAD-BATCH (1 :BAD 3))"))
+        (ok (has (first outs) #+abcl "(WORK::PARSE-RECORD :BAD)" #-abcl target)
             "the block shows the user's frames")
-        (ok (has (second outs) #+ecl "0 DEBUG-IN-EMACS" #+abcl "0 (INVOKE-DEBUGGER "
-                 #-(or ecl abcl) "(LOAD-BATCH (1 :BAD 3))"))
+        (ok frame "the backtrace identifies LOAD-BATCH")
+        #+ecl (ok (has (second outs) "0 DEBUG-IN-EMACS"))
+        #+abcl (ok (has (second outs) "(INVOKE-DEBUGGER "))
         (ok (has (third outs) "RECORDS = (1 :BAD 3)"))
         (ok (has (fourth outs) "=> 3"))))))
 
