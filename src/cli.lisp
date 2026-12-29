@@ -100,6 +100,23 @@ code, values and meters to standard error. → :DONE, :DEBUGGER or :MAX-STEPS."
       (funcall display :input prompt)
       (run-prompt s prompt))))
 
+(defun run-line (s line code-p)
+  "Execute one trimmed interactive line, reporting recoverable errors through S."
+  (let ((display (session-display-hook s)))
+    (handler-case
+        (handler-bind ((interactive-interrupt
+                         (lambda (c)
+                           (declare (ignore c))
+                           (unless (session-evaluating s)
+                             (throw 'interrupted nil)))))
+          (catch 'interrupted
+            (if code-p
+                (run-user-code s (subseq line 1))
+                (run-prompt s line))))
+      (micro-error (e) (funcall display :note (format nil "; ~a" e)))
+      (llm:llm-error (e) (funcall display :note (format nil "; model error: ~a" e)))
+      (repl:repl-error (e) (funcall display :note (format nil "; image error: ~a" e))))))
+
 (defun run-interactive (&key model directory resume replay save-p (language :lisp))
   "The terminal session: a line is a prompt, !code goes to the image, end of
 input quits. Each line gets a rule (── turn n ── or ── you, code ──) and is
@@ -129,19 +146,7 @@ shown again under it; on a terminal the typed line is replaced."
                 (when tty (format t "~c[1A~c[2K~c" #\Esc #\Esc #\Return))
                 (funcall display :rule (if code-p "you, code" (format nil "turn ~d" (incf turn))))
                 (funcall display :input line)
-                (handler-case
-                    (handler-bind ((interactive-interrupt
-                                     (lambda (c)
-                                       (declare (ignore c))
-                                       (unless (session-evaluating s)
-                                         (throw 'interrupted nil)))))
-                      (catch 'interrupted
-                        (if code-p
-                            (run-user-code s (subseq line 1))
-                            (run-prompt s line))))
-                  (micro-error (e) (funcall display :note (format nil "; ~a" e)))
-                  (llm:llm-error (e) (funcall display :note (format nil "; model error: ~a" e)))
-                  (repl:repl-error (e) (funcall display :note (format nil "; image error: ~a" e))))))))))))
+                (run-line s line code-p)))))))))
 
 (defun make-cli-command (backend)
   (flet ((opt (name help &rest keys)
@@ -152,6 +157,7 @@ shown again under it; on a terminal the typed line is replaced."
      :name "micro"
      :description "Micro agent harness on a live Lisp image."
      :options (list (opt "print" "Run this prompt headless and exit" :short #\p)
+                    (opt "ui" "Interactive frontend (tui, web, iup)")
                     (opt "cwd" "Working directory of the image (default: the current one)")
                     (opt "resume" "Resume the session in this directory from its saved core")
                     (opt "session-dir" "Directory for the session log (and core)")
@@ -161,13 +167,13 @@ shown again under it; on a terminal the typed line is replaced."
                     (opt "wat" "WAT mode: replies are WebAssembly text, run in a live wasm session" :kind :flag)))))
 
 (defun parse-cli (argv)
-  "→ plist (:print :cwd :resume :replay :definitions :session-dir :save :help :usage)."
+  "→ plist (:print :ui :cwd :resume :replay :definitions :session-dir :save :help :usage)."
   (let* ((backend (cli-backend-clingon:make-clingon-backend))
          (command (make-cli-command backend)))
     (multiple-value-bind (options free) (stack-cli:parse command argv :backend backend)
       (declare (ignore free))
       (flet ((get-opt (k) (stack-cli:get-option options k)))
-        (list :print (get-opt :print) :cwd (get-opt :cwd) :resume (get-opt :resume)
+        (list :print (get-opt :print) :ui (get-opt :ui) :cwd (get-opt :cwd) :resume (get-opt :resume)
               :replay (get-opt :replay) :definitions (get-opt :definitions)
               :session-dir (get-opt :session-dir) :save (get-opt :save)
               :wat (get-opt :wat)
@@ -176,13 +182,15 @@ shown again under it; on a terminal the typed line is replaced."
                        (stack-cli:format-usage command :stream s :backend backend)))))))
 
 (defun main (&optional (argv (uiop:command-line-arguments)))
-  "Entry point: micro [-p PROMPT] [--cwd DIR] [--resume DIR | --replay DIR [--definitions]]
+  "Entry point: micro [-p PROMPT | --ui FRONTEND] [--cwd DIR] [--resume DIR | --replay DIR [--definitions]]
 [--session-dir DIR] [--save]."
   (let ((code 0))
     (handler-case
         (let ((args (parse-cli argv)))
           (cond ((getf args :help) (write-string (getf args :usage)))
-                (t (when (and (getf args :definitions) (not (getf args :replay)))
+                (t (when (and (getf args :print) (getf args :ui))
+                     (error 'micro-error :message "--ui and --print do not go together"))
+                   (when (and (getf args :definitions) (not (getf args :replay)))
                      (error 'replay-error :message "--definitions goes with --replay DIR"))
                    (when (and (getf args :replay) (getf args :resume))
                      (error 'replay-error :message "--replay and --resume do not go together"))
@@ -195,19 +203,17 @@ shown again under it; on a terminal the typed line is replaced."
                    (let ((dir (or (getf args :replay) (getf args :resume) (getf args :session-dir)))
                          (replay (and (getf args :replay)
                                       (if (getf args :definitions) :definitions :full))))
-                     (if (getf args :print)
-                         (unless (eq :done (run-headless (getf args :print)
-                                                         :directory dir
-                                                         :resume (and (getf args :resume) t)
-                                                         :replay replay
-                                                         :save-p (getf args :save)
-                                                         :language (if (getf args :wat) :wat :lisp)))
-                           (setf code 2))
-                         (run-interactive :directory dir
-                                          :resume (and (getf args :resume) t)
-                                          :replay replay
-                                          :save-p (getf args :save)
-                                          :language (if (getf args :wat) :wat :lisp)))))))
+                     (let ((options (list :directory dir :resume (and (getf args :resume) t)
+                                          :replay replay :save-p (getf args :save)
+                                          :language (if (getf args :wat) :wat :lisp))))
+                       (cond ((getf args :print)
+                              (unless (eq :done (apply #'run-headless (getf args :print) options))
+                                (setf code 2)))
+                             ((getf args :ui)
+                              (asdf:load-system "cl-stack-micro/ui")
+                              (apply #'uiop:symbol-call :micro :run-ui
+                                                        :backend (getf args :ui) options))
+                             (t (apply #'run-interactive options))))))))
       (stack-cli:cli-error (e) (format *error-output* "~&micro: ~a~%" e) (setf code 64))
       (micro-error (e) (format *error-output* "~&micro: ~a~%" e) (setf code 1))
       (llm:llm-error (e) (format *error-output* "~&micro: model error: ~a~%" e) (setf code 1)))

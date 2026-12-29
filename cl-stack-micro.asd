@@ -1,5 +1,5 @@
 (defsystem "cl-stack-micro"
-  :version "0.12.0"
+  :version "0.13.0"
   :description "Micro agent harness on a live Lisp image: the model's whole reply is Lisp, evaluated over Slynk, with the debugger, history and system prompt as plain image state"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -32,7 +32,10 @@
   ;; (not only a checkout's sync) fetches llama.cpp and vllm.cpp too.
   :properties (:cl-repo (:ci (:with ("slynk"))
                          :install (:with ("cl-stack-micro/llama-cpp"
-                                          "cl-stack-micro/vllm-cpp"))))
+                                          "cl-stack-micro/vllm-cpp"
+                                          "cl-stack-micro/tui"
+                                          "cl-stack-micro/web"
+                                          "cl-stack-micro/iup"))))
   :serial t
   :pathname "src"
   :components ((:file "package")
@@ -66,8 +69,23 @@
   :description "cl-stack-micro on vllm.cpp in process (MICRO_BACKEND=vllm-cpp)"
   :depends-on ("cl-stack-micro" (:version "llm-backend-vllm-cpp" "0.4.2")))
 
+(defsystem "cl-stack-micro/ui"
+  :depends-on ("cl-stack-micro" (:version "ui-protocol" "0.29.0"))
+  :pathname "src"
+  :components ((:file "ui")))
+
+(defsystem "cl-stack-micro/tui"
+  :depends-on ("cl-stack-micro/ui" (:version "ui-backend-tui" "0.8.2")
+               (:version "tui-backend-tty" "0.2.1")))
+
+(defsystem "cl-stack-micro/web"
+  :depends-on ("cl-stack-micro/ui" (:version "ui-backend-webview" "0.10.1")))
+
+(defsystem "cl-stack-micro/iup"
+  :depends-on ("cl-stack-micro/ui" (:version "ui-backend-iup" "0.7.5")))
+
 (defsystem "cl-stack-micro/tests"
-  :depends-on ("cl-stack-micro" "rove")
+  :depends-on ("cl-stack-micro/tui" "ui-protocol/headless" (:version "rove" "0.15.1"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
@@ -77,7 +95,8 @@
                (:file "thinking-test")
                (:file "native-test")
                (:file "wat-test")
-               (:file "wat-replay-test"))
+               (:file "wat-replay-test")
+               (:file "ui-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))
