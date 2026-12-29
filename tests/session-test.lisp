@@ -100,14 +100,15 @@
     (ok (has (uiop:read-file-string (micro:session-log-path s)) "debugger open"))))
 
 (deftest compiler-chatter-is-feedback
+  ;; An undefined call need not warn. Signal during macro expansion on every Lisp.
   (let ((seen (make-string-output-stream)))
-    (with-test-session (s '("(defun calls-missing () (no-such-function-xyz)) (compile 'calls-missing)"))
+    (with-test-session (s '("(defmacro noisy () (warn \"compiler ~A\" :feedback) nil)
+                             (compile nil '(lambda () (noisy)))"))
       (setf (micro:session-output-hook s) (lambda (text) (write-string text seen)))
       (micro:run-prompt s "go")
-      (ok (not (has (get-output-stream-string seen) "NO-SUCH-FUNCTION-XYZ"))
+      (ok (not (has (string-upcase (get-output-stream-string seen)) "COMPILER FEEDBACK"))
           "not printed output")
-      #+ecl (skip "ECL's COMPILE does not warn about an undefined function")
-      #-ecl (ok (has (string-upcase (last-output s)) "NO-SUCH-FUNCTION-XYZ") "the model sees it"))))
+      (ok (has (string-upcase (last-output s)) "COMPILER FEEDBACK") "the model sees it"))))
 
 (deftest unreadable-reply
   (with-test-session (s '("(defun broken (x) (+ x 1)"))
