@@ -99,6 +99,22 @@ until the run ends. The caller owns the session and closes it afterwards."
         (pop (screen-blocks screen)))
       (push (cons kind text) (screen-blocks screen)))))
 
+(defun summary-comments (text &optional (width 68))
+  "Lay out raw streaming deltas and completed comment blocks identically."
+  (let (lines)
+    (dolist (line (text-lines (string-right-trim '(#\Newline #\Return) text)))
+      (let ((rest (cond ((uiop:string-prefix-p ";; " line) (subseq line 3))
+                        ((equal line ";;") "")
+                        (t line))))
+        (loop while (> (length rest) width)
+              do (let* ((space (position #\Space rest :end (1+ width) :from-end t))
+                        (split (if (and space (plusp space)) space width)))
+                   (push (subseq rest 0 split) lines)
+                   (setf rest (string-left-trim " " (subseq rest split)))))
+        (push rest lines)))
+    (join-lines (loop for line in (nreverse lines)
+                      collect (if (zerop (length line)) ";;" (concatenate 'string ";; " line))))))
+
 (defun message-node (entry key)
   (let ((text (cdr entry)))
     (case (car entry)
@@ -107,7 +123,7 @@ until the run ends. The caller owns the session and closes it afterwards."
                      (stack-ui:text text :key "message"))
                :key key :direction :horizontal :gap :s))
       (:summary (stack-ui:details "Thinking summary"
-                                  (list (stack-ui:text text :key "summary"))
+                                  (list (stack-ui:code-block (summary-comments text) :key "summary"))
                                   :initial-open nil :key key))
       ((:code :partial) (stack-ui:stack
                          (list (stack-ui:heading "Micro" :level 3 :key "author")

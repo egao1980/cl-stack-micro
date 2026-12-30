@@ -30,6 +30,13 @@
       (ok (equal (micro::screen-blocks screen)
                  '((:code . "(+ 2 3)") (:summary . ";; Check both cases")))))))
 
+(deftest summary-comment-lines
+  (let ((raw (format nil "Check both~%~%Hour and minute inputs")))
+    (ok (equal (micro::summary-comments raw 14)
+               (format nil ";; Check both~%;;~%;; Hour and~%;; minute inputs")))
+    (ok (equal (micro::summary-comments (micro::comment-lines raw) 14)
+               (micro::summary-comments raw 14)))))
+
 (defun wait-for-screen (run name)
   ;; The virtual clock cannot advance a real session worker.
   (loop repeat 200
