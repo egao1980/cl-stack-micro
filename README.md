@@ -2,7 +2,7 @@
 
 A micro agent harness where the model talks to a live Common Lisp image and nothing else.
 
-**Status: alpha, 0.11.1.** The loop, the debugger, the terminal front end and saving the image work and have tests. [WAT mode](#wat-mode) runs the same loop on a live WebAssembly session. It runs on SBCL, CCL, ECL and ABCL ([Lisps](#lisps)). Claude does most of the typing here, I steer.
+**Status: alpha, 0.13.0.** Micro has a line prompt and [a shared UI](#interactive-frontends) for terminals, browsers and native windows. [WAT mode](#wat-mode) runs the same loop on a live WebAssembly session. See [Lisps](#lisps) for implementation support.
 
 I wanted to see how small a harness can get when the language already has a REPL, a debugger with restarts, and images you can save. Other small harnesses return an error as traceback text after the stack is gone. A Lisp image stops with the stack still live, so the model can fix the function and carry on from where it broke.
 
@@ -398,6 +398,30 @@ meter: ctx 736/1.0M · cached 0% · $0.01 · 4s · heap 125M
 The prompt is below the cacheable minimum, so the first call shows 0% cached.
 
 Libraries: the model runs `cl-repo install`, then pushes the install directory onto `asdf:*central-registry*` before `asdf:load-system`.
+
+## Interactive frontends
+
+After `cl-repo sync`, use the same model configuration as for the line prompt.
+
+| Command | Where it runs |
+| --- | --- |
+| `bin/micro` | The original line prompt. Ctrl-D exits. |
+| `bin/micro --ui tui` | Full-screen terminal using the TTY backend |
+| `bin/micro --ui web` | System browser on a local WebView server |
+| `bin/micro --ui iup` | Native IUP window. Use a graphical session. |
+
+Type a prompt and press Enter or choose **Send**. Prefix code with `!` to run it directly, for example `!(* 6 7)`. Read messages from top to bottom above the prompt. The last two exchanges stay in view. Expand **Earlier messages** to see more. The footer shows the model, language and latest meter. When the program asks for input, **Answer** passes the whole line through, including spaces. **Quit** waits for the active turn to finish and releases a pending read. In a browser use **Quit** before closing the tab. Keep the local browser session private. Anyone controlling it can run code in your image.
+
+Use `--wat`, `--save`, `--resume` and `--replay` as with the line prompt. One-shot `-p` keeps its plain output and cannot be combined with `--ui`.
+
+The three choices load their backend on demand. From Lisp, load `cl-stack-micro/ui` for the shared [ui-protocol](https://github.com/egao1980/ui-protocol) program (0.29.0 or later).
+
+```lisp
+(asdf:load-system "cl-stack-micro/ui")
+(micro:run-ui :backend :tui :model (micro:make-scripted-model '("(* 6 7)" "")))
+```
+
+The first prompt in this example evaluates `(* 6 7)` without an API key. `:backend` also accepts `:web`, `:iup` or a backend object. To host a started session yourself, pass `(micro:make-ui-program session)` to `stack-ui:run-ui`. Give the program exclusive use of the session until it exits, then close the session.
 
 ## What the screen shows
 

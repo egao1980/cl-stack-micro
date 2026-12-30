@@ -73,4 +73,6 @@
    #:*display-cap*
    #:session-language
    #:+wat-system-prompt+
-   #:+wat-start-module+))
+   #:+wat-start-module+
+   #:make-ui-program
+   #:run-ui))
