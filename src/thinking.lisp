@@ -112,7 +112,12 @@ the ;; lines after it and one blank line."
 (defun thinking-entry (id model part)
   "A *THINKING* entry for PART, made by MODEL."
   (list id :provider (provider-name model) :model (model-id model)
-           :item (llm:part-state part)))
+        ;; Responses replay uses the tagged comments. Its nested item
+        ;; signature does not belong in the image's flat property list.
+           :item (llm:part-state
+                  (if (eq (model-provider model) :openai-responses)
+                      (llm:make-llm-thinking-part :text (thinking-summary part))
+                      part))))
 
 (defun entry-replayable-p (entry model)
   "True when MODEL can read ENTRY's item: same provider and model for now."
