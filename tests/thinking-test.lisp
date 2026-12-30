@@ -184,6 +184,18 @@
           "the second call gets the first reply's block back")
       (ok (equal "(+ 1 2)" (llm:llm-text-part-text (second parts)))))))
 
+(deftest responses-comment-replay
+  (let ((model (micro:make-scripted-model
+                '(("(+ 1 2)" :thinking "Add them" :signature (:id "rs_1")) "; Done")
+                :provider :openai-responses)))
+    (micro:with-session (s :model model :directory (test-directory))
+      (micro:run-prompt s "go")
+      (let* ((turns (second (micro:scripted-model-calls model)))
+             (text (llm:llm-text-part-text (first (assistant-parts turns)))))
+        (ok (search (format nil ";;@think 1~%;; Add them~%~%(+ 1 2)") text)))
+      (ok (has (image-thinking s) "Add them"))
+      (ng (has (image-thinking s) "rs_1")))))
+
 (deftest deleted-store-entry-not-sent
   (with-test-session (s (list (list "(setf *thinking* nil)" :thinking "forget" :signature "SIG1")
                               "(+ 1 1)")

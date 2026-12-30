@@ -47,7 +47,8 @@ until the run ends. The caller owns the session and closes it afterwards."
                  (lambda (text) (stack-ui:ui-send (list :print text) run))
                  (session-input-hook session)
                  (lambda (prompt) (ask-on-screen run prompt)))
-           (run-line session line code-p))
+           (let ((*response-hook* (session-display-hook session)))
+             (run-line session line code-p)))
       (setf (session-display-hook session) display
             (session-output-hook session) output
             (session-input-hook session) input)))
@@ -70,6 +71,21 @@ until the run ends. The caller owns the session and closes it afterwards."
                           :error-message :failed)))))
 
 (defun add-to-transcript (screen kind text)
+  ;; The complete, normalized reply supersedes the streaming preview.
+  (when (and (eq kind :code) (eq (caar (screen-blocks screen)) :partial))
+    (pop (screen-blocks screen)))
+  (when (and (eq kind :code) (uiop:string-prefix-p +think-tag+ text))
+    ;; Replace the provisional summary at the same UI key. Leave the full
+    ;; tagged record in history so a follow-up sees the Lisp comments.
+    (when (eq (caar (screen-blocks screen)) :summary)
+      (pop (screen-blocks screen)))
+    (let ((body (nth-value 1 (split-think-tags text))))
+      (when (uiop:string-suffix-p text body)
+        (let ((comments (loop for line in (text-lines (subseq text 0 (- (length text) (length body))))
+                              unless (or (think-tag-id line) (blank-string-p line)) collect line)))
+          (when comments
+            (push (cons :summary (join-lines comments)) (screen-blocks screen)))
+          (setf text body)))))
   ;; The final line of an evaluation is the meter. Keep it in the footer.
   (when (eq kind :output)
     (let ((start (1+ (or (position #\Newline text :from-end t) -1))))
@@ -78,10 +94,26 @@ until the run ends. The caller owns the session and closes it afterwards."
               text (subseq text 0 (max 0 (1- start)))))))
   (unless (zerop (length text))
     (let ((last (first (screen-blocks screen))))
-      (when (and (eq kind :print) (eq (car last) :print))
+      (when (and (member kind '(:print :partial :summary)) (eq (car last) kind))
         (setf text (concatenate 'string (cdr last) text))
         (pop (screen-blocks screen)))
       (push (cons kind text) (screen-blocks screen)))))
+
+(defun summary-comments (text &optional (width 68))
+  "Lay out raw streaming deltas and completed comment blocks identically."
+  (let (lines)
+    (dolist (line (text-lines (string-right-trim '(#\Newline #\Return) text)))
+      (let ((rest (cond ((uiop:string-prefix-p ";; " line) (subseq line 3))
+                        ((equal line ";;") "")
+                        (t line))))
+        (loop while (> (length rest) width)
+              do (let* ((space (position #\Space rest :end (1+ width) :from-end t))
+                        (split (if (and space (plusp space)) space width)))
+                   (push (subseq rest 0 split) lines)
+                   (setf rest (string-left-trim " " (subseq rest split)))))
+        (push rest lines)))
+    (join-lines (loop for line in (nreverse lines)
+                      collect (if (zerop (length line)) ";;" (concatenate 'string ";; " line))))))
 
 (defun message-node (entry key)
   (let ((text (cdr entry)))
@@ -90,10 +122,13 @@ until the run ends. The caller owns the session and closes it afterwards."
                (list (stack-ui:badge "You" :status :info :key "author")
                      (stack-ui:text text :key "message"))
                :key key :direction :horizontal :gap :s))
-      (:code (stack-ui:stack
-              (list (stack-ui:heading "Micro" :level 3 :key "author")
-                    (stack-ui:code-block text :key "source"))
-              :key key :gap :s))
+      (:summary (stack-ui:details "Thinking summary"
+                                  (list (stack-ui:code-block (summary-comments text) :key "summary"))
+                                  :initial-open nil :key key))
+      ((:code :partial) (stack-ui:stack
+                         (list (stack-ui:heading "Micro" :level 3 :key "author")
+                               (stack-ui:code-block text :key "source"))
+                         :key key :gap :s))
       (:note (stack-ui:text (format nil "⚠ ~a" text) :key key))
       (:print (stack-ui:text text :key key))
       (:output (if (find #\Newline text)
@@ -134,10 +169,12 @@ until the run ends. The caller owns the session and closes it afterwards."
         (if (screen-closing screen)
             (progn (answer-on-screen screen nil) nil)
             (prompt-focus)))
-       ((:code :print :output :note)
+       ((:code :print :output :note :partial :summary)
         (add-to-transcript screen kind value) nil)
        ((:finished :failed)
         (setf (screen-busy screen) nil)
+        (when (eq (caar (screen-blocks screen)) :partial)
+          (pop (screen-blocks screen)))
         (when (eq kind :failed)
           (add-to-transcript screen :note (format nil "; ~a" value)))
         (if (screen-closing screen) :quit (prompt-focus)))

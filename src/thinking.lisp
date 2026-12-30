@@ -112,7 +112,12 @@ the ;; lines after it and one blank line."
 (defun thinking-entry (id model part)
   "A *THINKING* entry for PART, made by MODEL."
   (list id :provider (provider-name model) :model (model-id model)
-           :item (llm:part-state part)))
+        ;; Responses replay uses the tagged comments. Its nested item
+        ;; signature does not belong in the image's flat property list.
+           :item (llm:part-state
+                  (if (eq (model-provider model) :openai-responses)
+                      (llm:make-llm-thinking-part :text (thinking-summary part))
+                      part))))
 
 (defun entry-replayable-p (entry model)
   "True when MODEL can read ENTRY's item: same provider and model for now."
@@ -137,7 +142,10 @@ no parts and no tagged lines. :TEXT replay (not on Anthropic): CODE as is."
         (cond
           ((and (null ids) anthropic) (values nil (text)))
           ((null ids) (values nil code))
-          ((and (eq replay :text) (not anthropic)) (values nil code))
+          ;; Responses summaries travel as Lisp comments, not chat reasoning_content.
+          ((and replay (or (eq (model-provider model) :openai-responses)
+                           (and (eq replay :text) (not anthropic))))
+           (values nil code))
           ((not (eq replay :native)) (values nil (text)))
           (t
            (let ((parts (loop for id in ids

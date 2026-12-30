@@ -13,7 +13,7 @@
    (http-p :initarg :http-p :initform t :reader model-http-p
            :documentation "True when calls need the stack's HTTP client bound.")
    (provider :initarg :provider :initform :openai-compat :reader model-provider
-             :documentation ":ANTHROPIC (Messages API) or :OPENAI-COMPAT (chat completions).")
+             :documentation ":ANTHROPIC, :OPENAI-COMPAT (chat) or :OPENAI-RESPONSES (stream).")
    (window :initarg :window :initform nil :reader model-window-tokens
            :documentation "Context window in tokens when the model knows it
 itself (an in-process engine's context size), else NIL: ask the backend.")
@@ -111,7 +111,7 @@ blocks that fail the conversation check are dropped, not a 400."
 (defun model-from-env ()
   "The model the environment names. MICRO_BACKEND (llama-cpp | vllm-cpp) is
 an in-process engine (NATIVE-MODEL-FROM-ENV); else MICRO_BASE_URL (+ MICRO_API_KEY,
-MICRO_MODEL, MICRO_MODE thinking|instruct) is an OpenAI-compatible server;
+MICRO_MODEL, MICRO_MODE thinking|instruct) is an OpenAI-compatible server (MICRO_API=responses for streaming);
 else ANTHROPIC_API_KEY (+ MICRO_MODEL, default claude-opus-5-5, MICRO_EFFORT,
 default high). MICRO_MAX_TOKENS caps a reply; MICRO_THINKING_REPLAY
 (on|off|text) says how stored thinking goes back. Neither signals
@@ -126,13 +126,19 @@ MODEL-CONFIG-ERROR."
        (let ((id (or (env "MICRO_MODEL")
                      (error 'model-config-error
                             :message "MICRO_BASE_URL needs MICRO_MODEL (the model id on that server)")))
-             (mode (mode-from-env)))
+             (responses (equal (env "MICRO_API") "responses")))
          (make-model (llm-protocol-openai:make-openai-compat-backend
                       :base-url base
                       :api-key (or (env "MICRO_API_KEY") :none)
                       :default-model id)
-                     :id id :settings (openai-settings mode max-tokens)
-                     :provider :openai-compat :replay replay)))
+                     :id id
+                     :settings (if responses
+                                   (llm:make-llm-settings
+                                    :max-tokens max-tokens
+                                    :extra '(:store nil :reasoning (:effort :medium :summary :auto)))
+                                   (openai-settings (mode-from-env) max-tokens))
+                     :provider (if responses :openai-responses :openai-compat)
+                     :replay replay)))
       ((env "ANTHROPIC_API_KEY")
        (let ((id (or (env "MICRO_MODEL") "claude-opus-5-5")))
          (make-model (llm-protocol-anthropic:make-anthropic-backend
@@ -174,16 +180,33 @@ input_transformations entries of type thinking_dropped)."
              :key (lambda (e) (getf e :type)) :test #'equal)
       0))
 
-(defun call-model (model turns)
+(defvar *response-hook* nil
+  "UI callback for display-only response deltas, bound by the worker.")
+
+(defun call-model (model turns &optional (on-delta *response-hook*))
   "→ (values text thinking-parts usage dropped) for TURNS. THINKING-PARTS are
 the response's thinking parts, in order; DROPPED counts replayed thinking
 blocks the provider dropped. Signals MODEL-REPLY-ERROR on a refusal, when the
 response has no content at all, or when it was cut at the token cap."
   (flet ((request ()
-           (llm:generate (model-backend model) turns
-                         :model (model-id model) :settings (model-settings model))))
+           (if (eq (model-provider model) :openai-responses)
+               (llm:stream-respond
+                (model-backend model) (llm:turns->items turns)
+                :model (model-id model) :settings (model-settings model)
+                :on-part (when on-delta
+                           (lambda (part)
+                             (cond ((llm:llm-text-part-p part)
+                                    (funcall on-delta :partial (llm:llm-text-part-text part)))
+                                   ((and (llm:llm-thinking-part-p part)
+                                         (plusp (length (llm:llm-thinking-part-text part))))
+                                    (funcall on-delta :summary (llm:llm-thinking-part-text part)))))))
+               (llm:generate (model-backend model) turns
+                             :model (model-id model) :settings (model-settings model)))))
     (let* ((response (if (model-http-p model) (call-with-http #'request) (request)))
            (finish (llm:llm-response-finish-reason response)))
+      (when (and (eq (model-provider model) :openai-responses)
+                 (not (member finish '(:stop :refusal :length))))
+        (error 'model-reply-error :finish finish :message "incomplete response stream"))
       (when (eq finish :refusal)
         (let ((details (and (llm-protocol-anthropic:anthropic-response-p response)
                             (llm-protocol-anthropic:anthropic-response-stop-details response))))
@@ -203,7 +226,9 @@ response has no content at all, or when it was cut at the token cap."
               (remove-if-not (lambda (p)
                                (and (llm:llm-thinking-part-p p)
                                     (or (plusp (length (llm:llm-thinking-part-text p)))
-                                        (llm:llm-thinking-part-signature p))))
+                                        ;; A Responses item can have an id but no summary.
+                                        (and (not (eq (model-provider model) :openai-responses))
+                                             (llm:llm-thinking-part-signature p)))))
                              (llm:llm-response-parts response))
               (llm:llm-response-usage response)
               (dropped-thinking-count response)))))
