@@ -410,7 +410,7 @@ After `cl-repo sync`, use the same model configuration as for the line prompt.
 | `bin/micro --ui web` | System browser on a local WebView server |
 | `bin/micro --ui iup` | Native IUP window. Use a graphical session. |
 
-Type a prompt and press Enter or choose **Send**. Prefix code with `!` to run it directly, for example `!(* 6 7)`. The newest step is at the top of the scrollable history. When the program asks for input, **Answer** passes the whole line through, including spaces. **Quit** waits for the active turn to finish and releases a pending read. In a browser use **Quit** before closing the tab. Keep the local browser session private. Anyone controlling it can run code in your image.
+Type a prompt and press Enter or choose **Send**. Prefix code with `!` to run it directly, for example `!(* 6 7)`. Read messages from top to bottom above the prompt. The last two exchanges stay in view. Expand **Earlier messages** to see more. The footer shows the model, language and latest meter. When the program asks for input, **Answer** passes the whole line through, including spaces. **Quit** waits for the active turn to finish and releases a pending read. In a browser use **Quit** before closing the tab. Keep the local browser session private. Anyone controlling it can run code in your image.
 
 Use `--wat`, `--save`, `--resume` and `--replay` as with the line prompt. One-shot `-p` keeps its plain output and cannot be combined with `--ui`.
 

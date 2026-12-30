@@ -70,19 +70,20 @@
   :depends-on ("cl-stack-micro" (:version "llm-backend-vllm-cpp" "0.4.2")))
 
 (defsystem "cl-stack-micro/ui"
-  :depends-on ("cl-stack-micro" (:version "ui-protocol" "0.29.0"))
+  :depends-on ("cl-stack-micro" (:version "ui-protocol" "0.29.0") (:version "ui-layout" "0.7.1"))
   :pathname "src"
   :components ((:file "ui")))
 
 (defsystem "cl-stack-micro/tui"
   :depends-on ("cl-stack-micro/ui" (:version "ui-backend-tui" "0.8.2")
+               "ui-backend-tui/layout"
                (:version "tui-backend-tty" "0.2.1")))
 
 (defsystem "cl-stack-micro/web"
-  :depends-on ("cl-stack-micro/ui" (:version "ui-backend-webview" "0.10.1")))
+  :depends-on ("cl-stack-micro/ui" (:version "ui-backend-webview" "0.10.1") "ui-backend-webview/layout"))
 
 (defsystem "cl-stack-micro/iup"
-  :depends-on ("cl-stack-micro/ui" (:version "ui-backend-iup" "0.7.5")))
+  :depends-on ("cl-stack-micro/ui" (:version "ui-backend-iup" "0.7.5") "ui-backend-iup/layout"))
 
 (defsystem "cl-stack-micro/tests"
   :depends-on ("cl-stack-micro/tui" "ui-protocol/headless" (:version "rove" "0.15.1"))

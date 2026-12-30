@@ -12,10 +12,10 @@ until the run ends. The caller owns the session and closes it afterwards."
   prompt answer (ready (bt:make-semaphore)))
 
 (defstruct screen
-  (draft "") (turn 0) (blocks nil) busy question closing)
+  (draft "") blocks meter busy question closing)
 
 (defun prompt-focus ()
-  (stack-ui:focus '("micro" "line")))
+  (stack-ui:focus '("micro" "workspace" "line")))
 
 (defmethod stack-ui:ui-init ((program micro-program))
   (values (make-screen) (prompt-focus)))
@@ -63,25 +63,61 @@ until the run ends. The caller owns the session and closes it afterwards."
         (t
          (let* ((line (trim-blank text))
                 (code-p (char= #\! (char line 0)))
-                (run stack-ui:*ui*)
-                (label (if code-p "You · code" (format nil "Turn ~d" (incf (screen-turn screen))))))
+                (run stack-ui:*ui*))
            (setf (screen-busy screen) t (screen-draft screen) "")
-           (push (format nil "~a   > ~a~%" label line) (screen-blocks screen))
+           (push (cons :input line) (screen-blocks screen))
            (stack-ui:task (lambda () (ui-turn session run line code-p))
                           :error-message :failed)))))
 
 (defun add-to-transcript (screen kind text)
-  ;; Newest step first. Within a step keep the program's line and chunk order.
-  (if (eq kind :step)
-      (push text (screen-blocks screen))
-      (let ((block (first (screen-blocks screen))))
-        (setf (screen-blocks screen)
-              (cons (with-output-to-string (out)
-                      (write-string block out)
-                      (if (eq kind :print)
-                          (write-string text out)
-                          (progn (fresh-line out) (write-line text out))))
-                    (rest (screen-blocks screen)))))))
+  ;; The final line of an evaluation is the meter. Keep it in the footer.
+  (when (eq kind :output)
+    (let ((start (1+ (or (position #\Newline text :from-end t) -1))))
+      (when (uiop:string-prefix-p "meter: " (subseq text start))
+        (setf (screen-meter screen) (subseq text (+ start 7))
+              text (subseq text 0 (max 0 (1- start)))))))
+  (unless (zerop (length text))
+    (let ((last (first (screen-blocks screen))))
+      (when (and (eq kind :print) (eq (car last) :print))
+        (setf text (concatenate 'string (cdr last) text))
+        (pop (screen-blocks screen)))
+      (push (cons kind text) (screen-blocks screen)))))
+
+(defun message-node (entry key)
+  (let ((text (cdr entry)))
+    (case (car entry)
+      (:input (stack-ui:stack
+               (list (stack-ui:badge "You" :status :info :key "author")
+                     (stack-ui:text text :key "message"))
+               :key key :direction :horizontal :gap :s))
+      (:code (stack-ui:stack
+              (list (stack-ui:heading "Micro" :level 3 :key "author")
+                    (stack-ui:code-block text :key "source"))
+              :key key :gap :s))
+      (:note (stack-ui:text (format nil "⚠ ~a" text) :key key))
+      (:print (stack-ui:text text :key key))
+      (:output (if (find #\Newline text)
+                   (stack-ui:code-block text :key key)
+                   (stack-ui:text text :key key))))))
+
+(defun conversation-nodes (screen)
+  ;; Keep recent exchanges in view as the session grows. The disclosure
+  ;; belongs to the view, so opening it on one display leaves others alone.
+  (if (screen-blocks screen)
+      (loop with recent and older and prompts = 0
+            for entry in (screen-blocks screen)
+            for index downfrom (length (screen-blocks screen))
+            for node = (message-node entry (princ-to-string index))
+            do (if (< prompts 2) (push node recent) (push node older))
+               (when (eq (car entry) :input) (incf prompts))
+            finally (return (if older
+                                (cons (stack-ui:details "Earlier messages" older
+                                                        :initial-open nil :key "older")
+                                      recent)
+                                recent)))
+      (list (stack-ui:heading "What would you like to work on?" :key "welcome")
+            (stack-ui:text "Ask a question, or start with ! to run code in this session."
+                           :key "hint"))))
 
 (defmethod stack-ui:ui-update ((program micro-program) model message)
   (let* ((screen (copy-screen model))
@@ -98,7 +134,7 @@ until the run ends. The caller owns the session and closes it afterwards."
         (if (screen-closing screen)
             (progn (answer-on-screen screen nil) nil)
             (prompt-focus)))
-       ((:step :code :print :output :note)
+       ((:code :print :output :note)
         (add-to-transcript screen kind value) nil)
        ((:finished :failed)
         (setf (screen-busy screen) nil)
@@ -117,33 +153,51 @@ until the run ends. The caller owns the session and closes it afterwards."
   (let* ((session (program-session program))
          (question (screen-question screen))
          (enabled (or (not (screen-busy screen)) (not (null question))))
-         (status (cond ((screen-closing screen) "Closing after this turn")
+         (status (cond ((screen-closing screen) "Closing")
                        (question "Waiting for input")
-                       ((screen-busy screen) "Running")
-                       (t "Ready"))))
+                       ((screen-busy screen) "Working…")
+                       (t "Ready")))
+         (folder (car (last (pathname-directory (session-cwd session))))))
     (stack-ui:window
      (list
-      (stack-ui:text status :key "status")
-      (stack-ui:text-input "line" :key "line"
-                           :label (if question
-                                      (let ((prompt (question-prompt question)))
-                                        (if (blank-string-p prompt) "Input" prompt))
-                                      "Prompt or !code")
-                           :value (screen-draft screen) :enabled enabled
-                           :on-change :edit :on-submit :submit)
-      (stack-ui:stack
-       (list (stack-ui:button (if question "Answer" "Send") :key "send"
-                              :enabled enabled :on-click :send)
-             (stack-ui:button "Quit" :key "quit" :on-click :quit))
-       :direction :horizontal :key "actions")
-      (stack-ui:scroll
-       (loop for block in (screen-blocks screen)
-             for n downfrom (length (screen-blocks screen))
-             collect (stack-ui:code-block block :key (princ-to-string n)))
-       :key "history" :label "Session, newest step first"))
+      (ui-layout:constrained
+       (list
+        (stack-ui:scroll (list (stack-ui:stack (conversation-nodes screen) :key "thread" :gap :m)) :key "history"
+                                                                                                   :a11y '(:label "Conversation"))
+        (stack-ui:separator :key "divider")
+        (stack-ui:text-input "line" :key "line"
+                                    :label (when question
+                                             (let ((prompt (question-prompt question)))
+                                               (if (blank-string-p prompt) "Input" prompt)))
+                                    :a11y '(:label "Message")
+                                    :placeholder (if question "Your answer" "Message Micro or run !code")
+                                    :value (screen-draft screen) :enabled enabled
+                                    :on-change :edit :on-submit :submit)
+        (stack-ui:button (if question "Answer" "Send") :key "send"
+                                                       :enabled enabled :on-click :send)
+        (stack-ui:stack
+         (list (stack-ui:badge status :status (if enabled :ok :info) :key "status")
+               (stack-ui:text (format nil "~a  ·  ~a~@[  ·  ~a~]"
+                                      (model-id (session-model session))
+                                      (session-language session) (screen-meter screen))
+                              :key "model"))
+         :direction :horizontal :gap :s :key "footer")
+        (stack-ui:button "Quit" :key "quit" :on-click :quit))
+       :key "workspace"
+       :constraints '((= (top "history") 0) (= (left "history") 0)
+                      (= (right "history") (width :self))
+                      (= (bottom "history") (- (top "divider") 8))
+                      (= (left "divider") 0) (= (right "divider") (width :self))
+                      (= (bottom "divider") (- (top "line") 8))
+                      (= (left "line") 0) (= (right "line") (- (left "send") 8))
+                      (= (bottom "line") (- (top "quit") 8))
+                      (= (bottom "send") (bottom "line"))
+                      (= (right "send") (width :self))
+                      (= (left "footer") 0) (= (right "footer") (- (left "quit") 8))
+                      (= (center-y "footer") (center-y "quit"))
+                      (= (right "quit") (width :self)) (= (bottom "quit") (height :self)))))
      :key "micro" :on-close :quit :width 900 :height 640
-     :title (format nil "Micro · ~a · ~a" (session-language session)
-                    (model-id (session-model session))))))
+     :title (if (stringp folder) (format nil "Micro   /   ~a" folder) "Micro"))))
 
 (defun frontend-backend (backend)
   (cond ((typep backend 'stack-ui:ui-backend) backend)
