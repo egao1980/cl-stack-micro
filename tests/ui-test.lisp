@@ -5,7 +5,8 @@
   (ok (equal "tui" (getf (micro::parse-cli '("--ui" "tui")) :ui))))
 
 (deftest streaming-reply
-  (let* ((parts (list (llm-protocol:make-llm-thinking-part :text "Check both cases")
+  (let* ((parts (list (llm-protocol:make-llm-thinking-part :text "" :signature '(:id "rs_no_summary"))
+                      (llm-protocol:make-llm-thinking-part :text "Check both cases")
                       (llm-protocol:make-llm-text-part :text "(+ ")
                       (llm-protocol:make-llm-text-part :text "2 3)")))
          (model (micro:make-scripted-model

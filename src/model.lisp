@@ -197,7 +197,8 @@ response has no content at all, or when it was cut at the token cap."
                            (lambda (part)
                              (cond ((llm:llm-text-part-p part)
                                     (funcall on-delta :partial (llm:llm-text-part-text part)))
-                                   ((llm:llm-thinking-part-p part)
+                                   ((and (llm:llm-thinking-part-p part)
+                                         (plusp (length (llm:llm-thinking-part-text part))))
                                     (funcall on-delta :summary (llm:llm-thinking-part-text part)))))))
                (llm:generate (model-backend model) turns
                              :model (model-id model) :settings (model-settings model)))))
@@ -225,7 +226,9 @@ response has no content at all, or when it was cut at the token cap."
               (remove-if-not (lambda (p)
                                (and (llm:llm-thinking-part-p p)
                                     (or (plusp (length (llm:llm-thinking-part-text p)))
-                                        (llm:llm-thinking-part-signature p))))
+                                        ;; A Responses item can have an id but no summary.
+                                        (and (not (eq (model-provider model) :openai-responses))
+                                             (llm:llm-thinking-part-signature p)))))
                              (llm:llm-response-parts response))
               (llm:llm-response-usage response)
               (dropped-thinking-count response)))))
