@@ -4,6 +4,32 @@
   (ok (null (getf (micro::parse-cli nil) :ui)))
   (ok (equal "tui" (getf (micro::parse-cli '("--ui" "tui")) :ui))))
 
+(deftest streaming-reply
+  (let* ((parts (list (llm-protocol:make-llm-thinking-part :text "Check both cases")
+                      (llm-protocol:make-llm-text-part :text "(+ ")
+                      (llm-protocol:make-llm-text-part :text "2 3)")))
+         (model (micro:make-scripted-model
+                 (list (llm-protocol:make-llm-response :parts parts :finish-reason :stop))
+                 :provider :openai-responses))
+         (events nil)
+         (screen (micro::make-screen)))
+    (multiple-value-bind (text thinking)
+        (micro::call-model model (list (llm-protocol:user-turn "add"))
+                           (lambda (kind delta) (push (list kind delta) events)))
+      (ok (equal text "(+ 2 3)"))
+      (ok (= 1 (length thinking)))
+      (ok (equal (reverse events)
+                 '((:summary "Check both cases") (:partial "(+ ") (:partial "2 3)"))))
+      (dolist (event (reverse events))
+        (apply #'micro::add-to-transcript screen event))
+      (ok (equal (first (micro::screen-blocks screen)) '(:partial . "(+ 2 3)")))
+      (let* ((code (micro::tagged-code '((1 . "Check both cases")) text))
+             (turns (micro::history-turns nil (list (micro::make-record :code code)) nil model)))
+        (ok (search ";; Check both cases" (llm-protocol:turn-text (car (last turns)))))
+        (micro::add-to-transcript screen :code code))
+      (ok (equal (micro::screen-blocks screen)
+                 '((:code . "(+ 2 3)") (:summary . ";; Check both cases")))))))
+
 (defun wait-for-screen (run name)
   ;; The virtual clock cannot advance a real session worker.
   (loop repeat 200

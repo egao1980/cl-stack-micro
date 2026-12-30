@@ -2,7 +2,7 @@
 
 A micro agent harness where the model talks to a live Common Lisp image and nothing else.
 
-**Status: alpha, 0.13.0.** Micro has a line prompt and [a shared UI](#interactive-frontends) for terminals, browsers and native windows. [WAT mode](#wat-mode) runs the same loop on a live WebAssembly session. See [Lisps](#lisps) for implementation support.
+**Status: alpha, 0.14.0.** Micro has a line prompt and [a shared UI](#interactive-frontends) for terminals, browsers and native windows. [WAT mode](#wat-mode) runs the same loop on a live WebAssembly session. See [Lisps](#lisps) for implementation support.
 
 I wanted to see how small a harness can get when the language already has a REPL, a debugger with restarts, and images you can save. Other small harnesses return an error as traceback text after the stack is gone. A Lisp image stops with the stack still live, so the model can fix the function and carry on from where it broke.
 
@@ -340,6 +340,7 @@ The model comes from the environment:
 | `ANTHROPIC_API_KEY` | Claude. Model `claude-opus-5-5` unless `MICRO_MODEL` says otherwise. Adaptive thinking with summaries, prompt caching on. |
 | `MICRO_EFFORT` | Claude effort, default `high`. |
 | `MICRO_BASE_URL`, `MICRO_API_KEY`, `MICRO_MODEL` | Any OpenAI-compatible server instead (vLLM, llama-server, ...). Takes precedence over the Claude key. |
+| `MICRO_API=responses` | Stream OpenAI Responses with medium reasoning effort, automatic summaries and `store: false`. The default remains Chat Completions. |
 | `MICRO_BACKEND` | `llama-cpp` or `vllm-cpp`: an engine in the harness process, no server. Takes precedence over both. See [In-process engines](#in-process-engines). |
 | `MICRO_MODE` | For that server or engine: `thinking` (default; temperature 1.0, top_p 0.95, top_k 20) or `instruct` (temperature 0.7, top_p 0.8, presence_penalty 1.5, thinking off). |
 | `MICRO_MAX_TOKENS` | Reply cap, default 16000. |
@@ -403,6 +404,14 @@ Libraries: the model runs `cl-repo install`, then pushes the install directory o
 
 After `cl-repo sync`, use the same model configuration as for the line prompt.
 
+For a streaming session with an OpenAI reasoning model, export `MICRO_API_KEY` and run
+
+```sh
+MICRO_BASE_URL=https://api.openai.com/v1 MICRO_API=responses MICRO_MODEL=gpt-5.4-mini bin/micro --ui tui
+```
+
+Open **Thinking summary** to read the provider's summary when available. Each view can expand it independently. The answer grows as text arrives. Only a completed reply is evaluated. [See two views of one session on Miser](https://github.com/egao1980/cl-stack-demos/tree/main/harness/micro/live).
+
 | Command | Where it runs |
 | --- | --- |
 | `bin/micro` | The original line prompt. Ctrl-D exits. |
@@ -453,6 +462,7 @@ The model's reasoning stays in the session and goes back to it on later turns.
 - A `code` record opens with one block per reasoning item: a tag line `;;@think 3`, the readable summary as `;;` lines, a blank line, then the code. Ids are unique in a session.
 - The provider's own item sits in `*thinking*` under the same id: `(3 :provider "anthropic" :model "claude-opus-5-5" :item (:type :thinking :text "…" :signature "…"))`. It is opaque: Claude's real reasoning is encrypted in the signature, and the block only works when sent back unchanged. It is saved with the image (`--save`).
 - Each request is rebuilt from `*history*` and `*thinking*`:
+  - OpenAI Responses (`:provider :openai-responses` with `make-model`) sends the `;;@think` block and Lisp comments as part of the code text. The disclosure in the UI only changes what you see.
   - Claude: the stored blocks go before the code text, and the tagged lines are left out of the text. Plain `;` comments stay. A tag with no stored item, or an item from another provider or model, sends the code without thinking.
   - An OpenAI-compatible server: the stored reasoning goes in the assistant message's `reasoning_content`, without the tagged lines. `MICRO_THINKING_REPLAY=text` sends the tagged lines as part of the text instead, for a server that ignores `reasoning_content`.
   - `MICRO_THINKING_REPLAY=off`: no reasoning goes back, and the tagged lines are left out.

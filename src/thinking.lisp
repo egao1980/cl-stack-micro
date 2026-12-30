@@ -137,7 +137,10 @@ no parts and no tagged lines. :TEXT replay (not on Anthropic): CODE as is."
         (cond
           ((and (null ids) anthropic) (values nil (text)))
           ((null ids) (values nil code))
-          ((and (eq replay :text) (not anthropic)) (values nil code))
+          ;; Responses summaries travel as Lisp comments, not chat reasoning_content.
+          ((and replay (or (eq (model-provider model) :openai-responses)
+                           (and (eq replay :text) (not anthropic))))
+           (values nil code))
           ((not (eq replay :native)) (values nil (text)))
           (t
            (let ((parts (loop for id in ids
